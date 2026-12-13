@@ -27,11 +27,14 @@ import {
   isGeoBlockedOrIntermittentChannel,
 } from './iptvFeeds';
 import {
+  formatEpgStartTime,
   formatEpgTimeRange,
   getEpgProgressPercent,
   lookupEpgForChannel,
   parseXmltvNowAndNext,
   parseXmltvTimestamp,
+  parseXtreamShortEpg,
+  safeDecodeBase64Utf8,
 } from './epgParser';
 import {
   cleanWhisperCaption,
@@ -89,6 +92,7 @@ test('transformXtreamStreams marks channels as ephemeralSource xtream so they st
   assert.equal(channels.length, 1);
   assert.equal(channels[0].category, 'Documentary');
   assert.equal(channels[0].ephemeralSource, 'xtream');
+  assert.equal(channels[0].xtreamStreamId, '402');
   assert.equal(filterPersistableM3uChannels(channels).length, 0);
   assert.equal(
     filterPersistableM3uPlaylists([
@@ -427,4 +431,41 @@ test('audioResampler downsamples to 16kHz, detects zeroed CORS PCM, cleans capti
     findEnglishSubtitleTrackIndex([{ lang: 'es', name: 'Español' }]),
     -1,
   );
+});
+
+test('Xtream Short EPG safely Base64-decodes UTF-8 titles/descriptions and returns unified now + next', () => {
+  const nowSec = Math.floor(Date.UTC(2026, 11, 13, 14, 20, 0) / 1000);
+  const startNow = Math.floor(Date.UTC(2026, 11, 13, 14, 0, 0) / 1000);
+  const endNow = Math.floor(Date.UTC(2026, 11, 13, 15, 0, 0) / 1000);
+  const startNext = endNow;
+  const endNext = Math.floor(Date.UTC(2026, 11, 13, 16, 0, 0) / 1000);
+
+  const b64 = (s: string) => Buffer.from(s, 'utf-8').toString('base64');
+
+  assert.equal(safeDecodeBase64Utf8(b64('Café Europa — Live')), 'Café Europa — Live');
+  assert.equal(safeDecodeBase64Utf8('Plain Fallback Title'), 'Plain Fallback Title');
+
+  const entry = parseXtreamShortEpg(
+    {
+      epg_listings: [
+        {
+          title: b64('Café Europa — Live'),
+          description: b64('Live cultural roundup from Berlin & Paris.'),
+          start_timestamp: String(startNow),
+          stop_timestamp: String(endNow),
+        },
+        {
+          title: b64('Evening World News'),
+          start_timestamp: String(startNext),
+          stop_timestamp: String(endNext),
+        },
+      ],
+    },
+    nowSec * 1000,
+  );
+
+  assert.equal(entry.now?.title, 'Café Europa — Live');
+  assert.equal(entry.now?.description, 'Live cultural roundup from Berlin & Paris.');
+  assert.equal(entry.next?.title, 'Evening World News');
+  assert.match(formatEpgStartTime(entry.next!.start), /^\d{2}:\d{2}$/);
 });

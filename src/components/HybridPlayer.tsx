@@ -18,7 +18,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import type { Channel, EpgEntry, PlayerSourceMode } from '../types/channel';
+import type { Channel, PlayerSourceMode } from '../types/channel';
 import {
   classifyHlsDiagnostic,
   getActiveSourceLabel,
@@ -27,7 +27,6 @@ import {
 import { buildProxiedHlsUrl, isMixedContentStream } from '../lib/proxyConfig';
 import { sanitizeMediaUrl } from '../lib/urlSecurity';
 import { findEnglishSubtitleTrackIndex } from '../lib/audioResampler';
-import { formatEpgTimeRange, getEpgProgressPercent } from '../lib/epgParser';
 import { useLiveTranslate } from '../hooks/useLiveTranslate';
 
 const INITIAL_LOAD_TIMEOUT_MS = 12_000;
@@ -46,7 +45,6 @@ interface NativeSubtitleTrack {
 interface HybridPlayerProps {
   channel: Channel;
   proxyBaseUrl: string | null;
-  epgEntry?: EpgEntry;
   isFavorite: boolean;
   hasNextChannel?: boolean;
   shortcutsDisabled?: boolean;
@@ -59,7 +57,6 @@ type PlaybackPhase = 'loading' | 'playing' | 'paused' | 'fallback' | 'error';
 export function HybridPlayer({
   channel,
   proxyBaseUrl,
-  epgEntry,
   isFavorite,
   hasNextChannel = false,
   shortcutsDisabled = false,
@@ -1182,52 +1179,6 @@ export function HybridPlayer({
             <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-[#6E6B7B]">
               {channel.description}
             </p>
-          )}
-
-          {/* Minimalist "Now Playing & Up Next" EPG Strip (shown when XMLTV EPG matches tvg-id) */}
-          {(epgEntry?.now || epgEntry?.next) && (
-            <div
-              data-testid="player-epg-strip"
-              className="mt-3 max-w-2xl border-l-2 border-[#7C69EF]/60 pl-3"
-            >
-              {epgEntry.now && (
-                <div>
-                  <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 text-xs">
-                    <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#7C69EF]">
-                      Now Playing
-                    </span>
-                    <span className="font-medium text-[#1F1D2B]">
-                      {epgEntry.now.title}
-                    </span>
-                    <span className="font-mono text-[11px] tabular-nums text-[#6E6B7B]">
-                      {formatEpgTimeRange(epgEntry.now.start, epgEntry.now.end)}
-                    </span>
-                  </div>
-                  <div className="mt-1.5 h-[2px] w-full max-w-xs bg-purple-900/10">
-                    <div
-                      className="h-full bg-[#7C69EF]"
-                      style={{
-                        width: `${getEpgProgressPercent(
-                          epgEntry.now.start,
-                          epgEntry.now.end,
-                        )}%`,
-                      }}
-                    />
-                  </div>
-                </div>
-              )}
-              {epgEntry.next && (
-                <p className="mt-1.5 text-xs text-[#6E6B7B]">
-                  <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#6E6B7B]/80">
-                    Up Next
-                  </span>{' '}
-                  · {epgEntry.next.title}{' '}
-                  <span className="font-mono text-[11px] tabular-nums text-[#6E6B7B]/80">
-                    ({formatEpgTimeRange(epgEntry.next.start, epgEntry.next.end)})
-                  </span>
-                </p>
-              )}
-            </div>
           )}
         </div>
 

@@ -188,7 +188,8 @@ export function transformXtreamStreams(params: {
     const item = streams[i];
     if (!item || item.stream_id === undefined || !item.name) continue;
 
-    const streamId = encodeURIComponent(String(item.stream_id).trim());
+    const rawStreamId = String(item.stream_id).trim();
+    const streamId = encodeURIComponent(rawStreamId);
     const streamUrl = `${safeBase.replace(/\/+$/, '')}/live/${encodedUser}/${encodedPass}/${streamId}.m3u8`;
     const groupTitle =
       item.category_id !== undefined
@@ -206,6 +207,7 @@ export function transformXtreamStreams(params: {
       logoUrl: sanitizeMediaUrl(item.stream_icon),
       playlistId,
       ephemeralSource: 'xtream',
+      xtreamStreamId: rawStreamId,
     });
   }
 

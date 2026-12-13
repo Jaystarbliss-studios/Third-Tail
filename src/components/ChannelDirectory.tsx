@@ -300,7 +300,16 @@ export function ChannelDirectory({
                       )}
                     </div>
 
-                    <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-[#6E6B7B]">
+                    {epgNow && (
+                      <p
+                        data-testid="directory-epg-title"
+                        className="mt-0.5 truncate text-xs text-[#6E6B7B]"
+                      >
+                        {epgNow.title}
+                      </p>
+                    )}
+
+                    <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-[#6E6B7B]/85">
                       <span>{channel.category}</span>
                       {channel.network && (
                         <>
@@ -323,15 +332,6 @@ export function ChannelDirectory({
                         </>
                       )}
                     </div>
-
-                    {epgNow && (
-                      <p className="mt-0.5 truncate text-xs text-[#1F1D2B]/75">
-                        <span className="font-mono text-[10px] uppercase tracking-wider text-[#7C69EF]">
-                          Now
-                        </span>{' '}
-                        · {epgNow.title}
-                      </p>
-                    )}
                   </div>
 
                   <span className="hidden shrink-0 items-center gap-1.5 text-xs font-medium text-[#6E6B7B] opacity-0 transition-all duration-200 group-hover:text-[#7C69EF] group-hover:opacity-100 md:inline-flex">

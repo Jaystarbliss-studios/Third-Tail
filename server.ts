@@ -15,9 +15,9 @@ import {
   isDynamicFeedKey,
   type DynamicFeedKey,
 } from './src/lib/iptvFeeds';
-import { parseXmltvNowAndNext } from './src/lib/epgParser';
+import { parseXmltvNowAndNext, parseXtreamShortEpg } from './src/lib/epgParser';
 import { isPrivateOrReservedIp, validatePublicHttpUrl } from './src/lib/urlSecurity';
-import type { Channel, EpgProgramMap } from './src/types/channel';
+import type { Channel, EpgEntry, EpgProgramMap } from './src/types/channel';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -471,6 +471,63 @@ async function startServer() {
         err instanceof Error
           ? err.message
           : 'Could not connect to the Xtream Codes server.';
+      res.status(400).json({ error: message });
+    }
+  });
+
+  // Xtream Codes Short EPG API (in-memory credentials via POST body only; never logged; SSRF-protected)
+  app.post('/api/xtream/epg', async (req, res) => {
+    const serverUrl =
+      typeof req.body?.serverUrl === 'string' ? req.body.serverUrl.trim() : '';
+    const username =
+      typeof req.body?.username === 'string' ? req.body.username.trim() : '';
+    const password =
+      typeof req.body?.password === 'string' ? req.body.password.trim() : '';
+    const streamId =
+      req.body?.streamId !== undefined && req.body?.streamId !== null
+        ? String(req.body.streamId).trim()
+        : '';
+
+    if (!serverUrl || !username || !password || !streamId) {
+      res.status(400).json({
+        error: 'Server URL, username, password, and streamId are required.',
+      });
+      return;
+    }
+
+    if (!/^[a-zA-Z0-9_-]{1,32}$/.test(streamId)) {
+      res.status(400).json({ error: 'Invalid Xtream streamId format.' });
+      return;
+    }
+
+    try {
+      const normalizedBase = serverUrl.replace(/\/+$/, '');
+      await assertSafeOutboundUrl(normalizedBase);
+
+      const apiUrl = new URL(`${normalizedBase}/player_api.php`);
+      apiUrl.searchParams.set('username', username);
+      apiUrl.searchParams.set('password', password);
+      apiUrl.searchParams.set('action', 'get_short_epg');
+      apiUrl.searchParams.set('stream_id', streamId);
+      apiUrl.searchParams.set('limit', '2');
+
+      const { text } = await safeFetchText(apiUrl.toString());
+      let parsedJson: unknown;
+      try {
+        parsedJson = JSON.parse(text);
+      } catch {
+        res.json({ entry: {} as EpgEntry });
+        return;
+      }
+
+      const entry = parseXtreamShortEpg(parsedJson, Date.now());
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ entry });
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Unable to fetch Xtream short EPG.';
       res.status(400).json({ error: message });
     }
   });

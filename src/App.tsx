@@ -3,6 +3,7 @@ import { LogOut } from 'lucide-react';
 import { MilkyBackdrop } from './components/MilkyBackdrop';
 import { TopNav, type NavSection } from './components/TopNav';
 import { HybridPlayer } from './components/HybridPlayer';
+import { NowPlayingBar } from './components/NowPlayingBar';
 import { FeaturedStrip } from './components/FeaturedStrip';
 import { RecentlyWatchedStrip } from './components/RecentlyWatchedStrip';
 import { ChannelDirectory } from './components/ChannelDirectory';
@@ -24,6 +25,7 @@ import { getConfiguredProxyUrl } from './lib/proxyConfig';
 import type {
   Channel,
   DirectoryCategory,
+  EpgEntry,
   EpgProgramMap,
   SavedPlaylist,
   XtreamMemorySession,
@@ -75,6 +77,10 @@ export default function App() {
     BUILTIN_CHANNELS[0].id,
   );
   const [epgPrograms, setEpgPrograms] = useState<EpgProgramMap>({});
+  const [xtreamEpgCache, setXtreamEpgCache] = useState<Record<string, EpgEntry>>(
+    {},
+  );
+  const [isLoadingXtreamEpg, setIsLoadingXtreamEpg] = useState(false);
 
   // Fetch optional lightweight XMLTV Now Playing & Up Next EPG data once on mount
   useEffect(() => {
@@ -192,6 +198,71 @@ export default function App() {
       BUILTIN_CHANNELS[0],
     [allKnownChannels, activeChannelId],
   );
+
+  // Fetch short EPG via POST /api/xtream/epg when an active in-memory Xtream channel is tuned
+  useEffect(() => {
+    if (
+      activeChannel.ephemeralSource !== 'xtream' ||
+      !activeChannel.xtreamStreamId ||
+      !xtreamSession
+    ) {
+      setIsLoadingXtreamEpg(false);
+      return;
+    }
+
+    const cacheKey = `${xtreamSession.playlist.id}:${activeChannel.xtreamStreamId}`;
+    if (xtreamEpgCache[cacheKey]) {
+      setIsLoadingXtreamEpg(false);
+      return;
+    }
+
+    let cancelled = false;
+    setIsLoadingXtreamEpg(true);
+
+    fetch('/api/xtream/epg', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        serverUrl: xtreamSession.serverUrl,
+        username: xtreamSession.username,
+        password: xtreamSession.password,
+        streamId: activeChannel.xtreamStreamId,
+      }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data?.entry && typeof data.entry === 'object') {
+          setXtreamEpgCache((prev) => ({
+            ...prev,
+            [cacheKey]: data.entry as EpgEntry,
+          }));
+        }
+      })
+      .catch(() => {
+        // Optional Xtream EPG — degrade cleanly to "Live Broadcast"
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingXtreamEpg(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeChannel, xtreamSession, xtreamEpgCache]);
+
+  const activeEpgEntry = useMemo(() => {
+    if (
+      activeChannel.ephemeralSource === 'xtream' &&
+      activeChannel.xtreamStreamId &&
+      xtreamSession
+    ) {
+      const cacheKey = `${xtreamSession.playlist.id}:${activeChannel.xtreamStreamId}`;
+      if (xtreamEpgCache[cacheKey]) {
+        return xtreamEpgCache[cacheKey];
+      }
+    }
+    return lookupEpgForChannel(epgPrograms, activeChannel);
+  }, [activeChannel, xtreamSession, xtreamEpgCache, epgPrograms]);
 
   const featuredChannels = useMemo(
     () => BUILTIN_CHANNELS.filter((ch) => ch.featured),
@@ -332,6 +403,7 @@ export default function App() {
       setActiveChannelId(BUILTIN_CHANNELS[0].id);
     }
     setXtreamSession(null);
+    setXtreamEpgCache({});
   };
 
   const handleRemoveM3uPlaylist = (playlistId: string) => {
@@ -363,12 +435,16 @@ export default function App() {
         <HybridPlayer
           channel={activeChannel}
           proxyBaseUrl={proxyBaseUrl}
-          epgEntry={lookupEpgForChannel(epgPrograms, activeChannel)}
           isFavorite={favoriteIds.has(activeChannel.id)}
           hasNextChannel={visibleChannels.length > 1 || BUILTIN_CHANNELS.length > 1}
           shortcutsDisabled={importerOpen}
           onToggleFavorite={handleToggleFavorite}
           onNextChannel={handleNextChannel}
+        />
+
+        <NowPlayingBar
+          epgEntry={activeEpgEntry}
+          isLoading={isLoadingXtreamEpg}
         />
 
         {/* Active in-memory Xtream session inline disconnect bar when connected */}

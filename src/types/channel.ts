@@ -65,6 +65,8 @@ export interface Channel {
   groupTitle?: string;
   /** XMLTV channel identifier (tvg-id) for EPG Now Playing & Up Next lookup */
   tvgId?: string;
+  /** Numeric/string stream ID from Xtream Codes for get_short_epg lookups */
+  xtreamStreamId?: string;
 }
 
 export interface EpgProgram {

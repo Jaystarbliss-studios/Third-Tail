@@ -167,19 +167,27 @@ export function lookupEpgForChannel(
 }
 
 /**
- * Formats a start–end timestamp range cleanly in local 24h/12h short format (e.g. "14:00 – 15:00").
+ * Formats a single start timestamp cleanly in local 24h HH:MM format (e.g. "14:30").
  */
-export function formatEpgTimeRange(start: number, end: number): string {
+export function formatEpgStartTime(timestampMs: number): string {
   try {
-    const fmt = new Intl.DateTimeFormat(undefined, {
+    return new Intl.DateTimeFormat(undefined, {
       hour: '2-digit',
       minute: '2-digit',
       hour12: false,
-    });
-    return `${fmt.format(new Date(start))} – ${fmt.format(new Date(end))}`;
+    }).format(new Date(timestampMs));
   } catch {
     return '';
   }
+}
+
+/**
+ * Formats a start–end timestamp range cleanly in local 24h short format (e.g. "14:00 – 15:00").
+ */
+export function formatEpgTimeRange(start: number, end: number): string {
+  const s = formatEpgStartTime(start);
+  const e = formatEpgStartTime(end);
+  return s && e ? `${s} – ${e}` : '';
 }
 
 /**
@@ -193,4 +201,145 @@ export function getEpgProgressPercent(
   if (end <= start) return 0;
   const ratio = (nowMs - start) / (end - start);
   return Math.max(0, Math.min(100, Math.round(ratio * 100)));
+}
+
+/**
+ * Safely Base64-decodes UTF-8 strings returned by Xtream Codes `get_short_epg`.
+ * Falls back cleanly to trimmed plain text if a provider sends unencoded titles.
+ */
+export function safeDecodeBase64Utf8(raw?: string | null): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+
+  const normalized = trimmed.replace(/-/g, '+').replace(/_/g, '/');
+  const isBase64Shape =
+    normalized.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(normalized);
+
+  if (!isBase64Shape) {
+    return trimmed;
+  }
+
+  try {
+    let bytes: Uint8Array;
+    if (typeof Buffer !== 'undefined') {
+      bytes = Uint8Array.from(Buffer.from(normalized, 'base64'));
+    } else if (typeof atob === 'function') {
+      const binary = atob(normalized);
+      bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+    } else {
+      return trimmed;
+    }
+
+    const decoded = new TextDecoder('utf-8', { fatal: true })
+      .decode(bytes)
+      .trim();
+    if (!decoded) return undefined;
+    // Reject binary garbage containing control characters
+    if (/[\x00-\x08\x0B\x0C\x0E-\x1F]/.test(decoded)) {
+      return trimmed;
+    }
+    return decoded;
+  } catch {
+    return trimmed;
+  }
+}
+
+interface XtreamRawEpgItem {
+  title?: string;
+  description?: string;
+  start?: string;
+  end?: string;
+  start_timestamp?: string | number;
+  stop_timestamp?: string | number;
+}
+
+function parseXtreamTimestampMs(
+  epochSeconds?: string | number,
+  dateStr?: string,
+): number | null {
+  if (epochSeconds !== undefined && epochSeconds !== null && epochSeconds !== '') {
+    const num = Number(epochSeconds);
+    if (Number.isFinite(num) && num > 0) {
+      // Handle seconds vs milliseconds cleanly
+      return num > 1_000_000_000_000 ? num : num * 1000;
+    }
+  }
+  if (dateStr) {
+    const trimmed = dateStr.trim();
+    // Xtream format often looks like "2026-12-13 14:00:00"
+    const normalized = trimmed.includes('T')
+      ? trimmed
+      : trimmed.replace(' ', 'T') + (/[zZ]|[+-]\d{2}:?\d{2}$/.test(trimmed) ? '' : 'Z');
+    const parsed = Date.parse(normalized);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return null;
+}
+
+/**
+ * Parses an Xtream Codes `get_short_epg` JSON payload into Third Tail's unified
+ * `EpgEntry` (`now` + `next`) with safe Base64 UTF-8 decoding.
+ */
+export function parseXtreamShortEpg(
+  rawPayload: unknown,
+  nowMs: number = Date.now(),
+): EpgEntry {
+  if (!rawPayload || typeof rawPayload !== 'object') {
+    return {};
+  }
+
+  const listings = (rawPayload as { epg_listings?: unknown }).epg_listings;
+  if (!Array.isArray(listings) || listings.length === 0) {
+    return {};
+  }
+
+  const parsedItems: Array<{
+    title: string;
+    description?: string;
+    start: number;
+    end: number;
+  }> = [];
+
+  for (const rawItem of listings) {
+    if (!rawItem || typeof rawItem !== 'object') continue;
+    const item = rawItem as XtreamRawEpgItem;
+    const start = parseXtreamTimestampMs(item.start_timestamp, item.start);
+    const end = parseXtreamTimestampMs(item.stop_timestamp, item.end);
+    if (start === null || end === null || end <= start) continue;
+
+    const title = safeDecodeBase64Utf8(item.title);
+    if (!title) continue;
+
+    const description = safeDecodeBase64Utf8(item.description);
+    parsedItems.push({
+      title: title.slice(0, 140),
+      ...(description ? { description: description.slice(0, 220) } : {}),
+      start,
+      end,
+    });
+  }
+
+  parsedItems.sort((a, b) => a.start - b.start);
+
+  const entry: EpgEntry = {};
+  for (const prog of parsedItems) {
+    if (prog.end <= nowMs) continue;
+    if (prog.start <= nowMs && nowMs < prog.end) {
+      if (!entry.now) entry.now = prog;
+    } else if (prog.start > nowMs) {
+      if (!entry.next) {
+        entry.next = {
+          title: prog.title,
+          start: prog.start,
+          end: prog.end,
+        };
+      }
+    }
+  }
+
+  return entry;
 }
