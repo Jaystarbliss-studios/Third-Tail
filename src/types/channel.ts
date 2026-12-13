@@ -67,6 +67,12 @@ export interface Channel {
   tvgId?: string;
   /** Numeric/string stream ID from Xtream Codes for get_short_epg lookups */
   xtreamStreamId?: string;
+  /** True when the broadcaster flags the stream as [Geo-blocked] */
+  isGeoRestricted?: boolean;
+  /** 2-letter ISO 3166-1 alpha-2 country code extracted from tvg-id or tvg-country */
+  countryCode?: string;
+  /** Human-readable region name (falls back to 'Unknown Region') */
+  countryName: string;
 }
 
 export interface EpgProgram {

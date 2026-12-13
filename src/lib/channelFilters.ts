@@ -68,6 +68,7 @@ export function filterChannels(params: {
         channel.sourceType,
         channel.network ?? '',
         channel.groupTitle ?? '',
+        channel.countryName ?? '',
         channel.description ?? '',
       ]
         .join(' ')

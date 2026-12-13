@@ -13,6 +13,8 @@ export const BUILTIN_CHANNELS: Channel[] = [
   {
     id: 'dw-news-en',
     tvgId: 'DWEnglish.de',
+    countryCode: 'DE',
+    countryName: 'Germany',
     name: 'DW News',
     category: 'News',
     sourceType: 'Live HLS',
@@ -31,6 +33,8 @@ export const BUILTIN_CHANNELS: Channel[] = [
   {
     id: 'al-jazeera-en',
     tvgId: 'AlJazeeraEnglish.qa',
+    countryCode: 'QA',
+    countryName: 'Qatar',
     name: 'Al Jazeera English',
     category: 'News',
     sourceType: 'Live HLS',
@@ -48,6 +52,8 @@ export const BUILTIN_CHANNELS: Channel[] = [
   {
     id: 'red-bull-tv',
     tvgId: 'RedBullTV.at',
+    countryCode: 'AT',
+    countryName: 'Austria',
     name: 'Red Bull TV',
     category: 'Sports',
     sourceType: 'Live HLS',
@@ -62,6 +68,8 @@ export const BUILTIN_CHANNELS: Channel[] = [
   {
     id: 'nasa-tv-public',
     tvgId: 'NASATV.us',
+    countryCode: 'US',
+    countryName: 'United States',
     name: 'NASA TV Public',
     category: 'Documentary',
     sourceType: 'Live HLS',
@@ -80,6 +88,8 @@ export const BUILTIN_CHANNELS: Channel[] = [
   {
     id: 'nickelodeon-live',
     tvgId: 'Nickelodeon.us',
+    countryCode: 'US',
+    countryName: 'United States',
     name: 'Nickelodeon',
     category: 'Kids',
     sourceType: 'YouTube Playlist',
@@ -98,6 +108,8 @@ export const BUILTIN_CHANNELS: Channel[] = [
   {
     id: 'disney-channel-live',
     tvgId: 'DisneyChannel.us',
+    countryCode: 'US',
+    countryName: 'United States',
     name: 'Disney Channel',
     category: 'Kids',
     sourceType: 'YouTube Playlist',
@@ -115,6 +127,8 @@ export const BUILTIN_CHANNELS: Channel[] = [
   {
     id: 'france-24-en',
     tvgId: 'France24English.fr',
+    countryCode: 'FR',
+    countryName: 'France',
     name: 'France 24 English',
     category: 'News',
     sourceType: 'Live HLS',
@@ -131,6 +145,8 @@ export const BUILTIN_CHANNELS: Channel[] = [
   },
   {
     id: 'lofi-girl-radio',
+    countryCode: 'FR',
+    countryName: 'France',
     name: 'Lofi Girl — Beats 24/7',
     category: 'Animation',
     sourceType: 'Official YouTube',
@@ -145,6 +161,8 @@ export const BUILTIN_CHANNELS: Channel[] = [
   },
   {
     id: 'cartoon-network-hub',
+    countryCode: 'US',
+    countryName: 'United States',
     name: 'Cartoon Network',
     category: 'Animation',
     sourceType: 'Official Channel',
@@ -159,6 +177,8 @@ export const BUILTIN_CHANNELS: Channel[] = [
   },
   {
     id: 'blender-open-cinema',
+    countryCode: 'NL',
+    countryName: 'Netherlands',
     name: 'Open Cinema — Big Buck Bunny',
     category: 'Movies',
     sourceType: 'Live HLS',

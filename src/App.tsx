@@ -6,7 +6,10 @@ import { HybridPlayer } from './components/HybridPlayer';
 import { NowPlayingBar } from './components/NowPlayingBar';
 import { FeaturedStrip } from './components/FeaturedStrip';
 import { RecentlyWatchedStrip } from './components/RecentlyWatchedStrip';
-import { ChannelDirectory } from './components/ChannelDirectory';
+import {
+  ChannelDirectory,
+  type DetectedVpnRegionState,
+} from './components/ChannelDirectory';
 import { PlaylistImporter } from './components/PlaylistImporter';
 import { BUILTIN_CHANNELS } from './lib/channels';
 import {
@@ -19,7 +22,13 @@ import {
   safeReadStorage,
   safeWriteStorage,
 } from './lib/channelFilters';
-import { categoryToFeedKey, type DynamicFeedKey } from './lib/iptvFeeds';
+import {
+  buildCountryFilterBuckets,
+  categoryToFeedKey,
+  normalizeCountryCode,
+  resolveCountryName,
+  type DynamicFeedKey,
+} from './lib/iptvFeeds';
 import { lookupEpgForChannel } from './lib/epgParser';
 import { getConfiguredProxyUrl } from './lib/proxyConfig';
 import type {
@@ -31,14 +40,31 @@ import type {
   XtreamMemorySession,
 } from './types/channel';
 
+interface DynamicFeedBucket {
+  channels: Channel[];
+  geoRestrictedChannels: Channel[];
+}
+
 export default function App() {
   const proxyBaseUrl = useMemo(() => getConfiguredProxyUrl(), []);
 
   const [navSection, setNavSection] = useState<NavSection>('discover');
   const [selectedCategory, setSelectedCategory] =
     useState<DirectoryCategory>('Featured');
+  const [vpnMode, setVpnMode] = useState(false);
+  const [vpnCategory, setVpnCategory] = useState<DynamicFeedKey>('news');
+  const [selectedVpnCountry, setSelectedVpnCountry] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [importerOpen, setImporterOpen] = useState(false);
+
+  // Active VPN / IP region detection via Cloudflare Worker GET /region
+  const [detectedRegion, setDetectedRegion] = useState<DetectedVpnRegionState>({
+    code: null,
+    name: null,
+    loading: false,
+    configured: Boolean(proxyBaseUrl),
+    error: null,
+  });
 
   // Persisted Favorites, Recently Watched, and M3U Playlists ONLY (never Xtream credentials)
   const [favoriteIdsList, setFavoriteIdsList] = useState<string[]>(() =>
@@ -63,9 +89,9 @@ export default function App() {
   const [xtreamSession, setXtreamSession] =
     useState<XtreamMemorySession | null>(null);
 
-  // Client-side cache of fetched iptv-org dynamic live category feeds
+  // Client-side cache of fetched iptv-org dynamic live category feeds (split into global & geo-restricted)
   const [dynamicFeeds, setDynamicFeeds] = useState<
-    Partial<Record<DynamicFeedKey, Channel[]>>
+    Partial<Record<DynamicFeedKey, DynamicFeedBucket>>
   >({});
   const [loadingFeedKey, setLoadingFeedKey] = useState<DynamicFeedKey | null>(
     null,
@@ -82,13 +108,74 @@ export default function App() {
   );
   const [isLoadingXtreamEpg, setIsLoadingXtreamEpg] = useState(false);
 
+  const detectVpnRegion = useCallback(async () => {
+    if (!proxyBaseUrl) {
+      setDetectedRegion({
+        code: null,
+        name: null,
+        loading: false,
+        configured: false,
+        error: null,
+      });
+      return;
+    }
+
+    setDetectedRegion((prev) => ({
+      ...prev,
+      loading: true,
+      configured: true,
+      error: null,
+    }));
+
+    try {
+      const res = await fetch(`${proxyBaseUrl}/region`, {
+        method: 'GET',
+        cache: 'no-store',
+      });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const data = await res.json();
+      const normalized = normalizeCountryCode(
+        typeof data?.countryCode === 'string' ? data.countryCode : null,
+      );
+      setDetectedRegion({
+        code: normalized ?? null,
+        name: normalized ? resolveCountryName(normalized) : 'Unknown Region',
+        loading: false,
+        configured: true,
+        error: null,
+      });
+    } catch {
+      setDetectedRegion({
+        code: null,
+        name: null,
+        loading: false,
+        configured: true,
+        error: 'Unable to detect region',
+      });
+    }
+  }, [proxyBaseUrl]);
+
+  // Auto-detect active VPN / IP region whenever entering VPN / Region-Locked mode
+  useEffect(() => {
+    if (navSection === 'discover' && vpnMode) {
+      void detectVpnRegion();
+    }
+  }, [navSection, vpnMode, detectVpnRegion]);
+
   // Fetch optional lightweight XMLTV Now Playing & Up Next EPG data once on mount
   useEffect(() => {
     let cancelled = false;
     fetch('/api/epg')
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (!cancelled && data && data.programs && typeof data.programs === 'object') {
+        if (
+          !cancelled &&
+          data &&
+          data.programs &&
+          typeof data.programs === 'object'
+        ) {
           setEpgPrograms(data.programs as EpgProgramMap);
         }
       })
@@ -100,16 +187,22 @@ export default function App() {
     };
   }, []);
 
-  // Fetch dynamic iptv-org category feed on demand when selecting Sports, Documentary, News, Kids, Animation, or Movies
-  const activeFeedKey =
-    navSection === 'discover' ? categoryToFeedKey(selectedCategory) : null;
+  // Determine which dynamic feed key is active (either main category tab or VPN / Region-Locked feed)
+  const activeFeedKey: DynamicFeedKey | null =
+    navSection === 'discover'
+      ? vpnMode
+        ? vpnCategory
+        : categoryToFeedKey(selectedCategory)
+      : null;
+
+  const isActiveFeedLoaded = Boolean(activeFeedKey && dynamicFeeds[activeFeedKey]);
 
   useEffect(() => {
     if (!activeFeedKey) {
       setFeedError(null);
       return;
     }
-    if (dynamicFeeds[activeFeedKey] && feedRetryToken === 0) {
+    if (isActiveFeedLoaded && feedRetryToken === 0) {
       setFeedError(null);
       return;
     }
@@ -127,8 +220,16 @@ export default function App() {
         if (!cancelled && Array.isArray(data.channels)) {
           setDynamicFeeds((prev) => ({
             ...prev,
-            [activeFeedKey]: data.channels as Channel[],
+            [activeFeedKey]: {
+              channels: data.channels as Channel[],
+              geoRestrictedChannels: Array.isArray(data.geoRestrictedChannels)
+                ? (data.geoRestrictedChannels as Channel[])
+                : [],
+            },
           }));
+          if (feedRetryToken !== 0) {
+            setFeedRetryToken(0);
+          }
         }
       })
       .catch((err) => {
@@ -149,7 +250,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [activeFeedKey, feedRetryToken]);
+  }, [activeFeedKey, feedRetryToken, isActiveFeedLoaded]);
 
   // Persist non-sensitive client data to localStorage
   useEffect(() => {
@@ -179,13 +280,14 @@ export default function App() {
     [favoriteIdsList],
   );
 
-  // Full channel index across Featured, fetched dynamic categories, M3U, and active in-memory Xtream
+  // Full channel index across Featured, fetched dynamic global + geo-restricted feeds, M3U, and active in-memory Xtream
   const allKnownChannels = useMemo(() => {
     const map = new Map<string, Channel>();
     for (const ch of BUILTIN_CHANNELS) map.set(ch.id, ch);
-    for (const list of Object.values(dynamicFeeds)) {
-      if (!list) continue;
-      for (const ch of list) map.set(ch.id, ch);
+    for (const bucket of Object.values(dynamicFeeds)) {
+      if (!bucket) continue;
+      for (const ch of bucket.channels) map.set(ch.id, ch);
+      for (const ch of bucket.geoRestrictedChannels) map.set(ch.id, ch);
     }
     for (const ch of customM3uChannels) map.set(ch.id, ch);
     for (const ch of xtreamSession?.channels ?? []) map.set(ch.id, ch);
@@ -289,13 +391,42 @@ export default function App() {
       Featured: BUILTIN_CHANNELS.length,
       Custom: customAllChannels.length,
     };
-    for (const [key, list] of Object.entries(dynamicFeeds)) {
-      if (!list) continue;
+    for (const [key, bucket] of Object.entries(dynamicFeeds)) {
+      if (!bucket) continue;
       const cap = (key.charAt(0).toUpperCase() + key.slice(1)) as DirectoryCategory;
-      counts[cap] = list.length;
+      counts[cap] = bucket.channels.length;
     }
     return counts;
   }, [customAllChannels.length, dynamicFeeds]);
+
+  const activeVpnGeoList = useMemo(
+    () => dynamicFeeds[vpnCategory]?.geoRestrictedChannels ?? [],
+    [dynamicFeeds, vpnCategory],
+  );
+
+  const vpnCountryBuckets = useMemo(
+    () => buildCountryFilterBuckets(activeVpnGeoList),
+    [activeVpnGeoList],
+  );
+
+  const vpnTabCount = useMemo(() => {
+    if (vpnMode) {
+      const bucket = dynamicFeeds[vpnCategory];
+      return bucket ? bucket.geoRestrictedChannels.length : null;
+    }
+    const currentKey = categoryToFeedKey(selectedCategory);
+    if (currentKey && dynamicFeeds[currentKey]) {
+      return dynamicFeeds[currentKey]!.geoRestrictedChannels.length;
+    }
+    const loadedBuckets = Object.values(dynamicFeeds).filter(
+      (b): b is DynamicFeedBucket => Boolean(b),
+    );
+    if (loadedBuckets.length === 0) return null;
+    return loadedBuckets.reduce(
+      (sum, bucket) => sum + bucket.geoRestrictedChannels.length,
+      0,
+    );
+  }, [vpnMode, vpnCategory, selectedCategory, dynamicFeeds]);
 
   const visibleChannels = useMemo(() => {
     if (navSection === 'favorites') {
@@ -305,6 +436,23 @@ export default function App() {
         category: selectedCategory,
         query: searchQuery,
         favoriteIds,
+      });
+    }
+
+    if (vpnMode) {
+      const countryFiltered =
+        selectedVpnCountry === 'ALL'
+          ? activeVpnGeoList
+          : activeVpnGeoList.filter(
+              (ch) => ch.countryName === selectedVpnCountry,
+            );
+      return filterChannels({
+        channels: countryFiltered,
+        view: 'discover',
+        category: selectedCategory,
+        query: searchQuery,
+        favoriteIds,
+        preScopedCategory: true,
       });
     }
 
@@ -331,7 +479,7 @@ export default function App() {
     }
 
     const feedKey = categoryToFeedKey(selectedCategory);
-    const liveFeed = feedKey ? dynamicFeeds[feedKey] ?? [] : [];
+    const liveFeed = feedKey ? dynamicFeeds[feedKey]?.channels ?? [] : [];
     return filterChannels({
       channels: liveFeed,
       view: 'discover',
@@ -342,6 +490,9 @@ export default function App() {
     });
   }, [
     navSection,
+    vpnMode,
+    activeVpnGeoList,
+    selectedVpnCountry,
     selectedCategory,
     allKnownChannels,
     customAllChannels,
@@ -389,12 +540,14 @@ export default function App() {
     setCustomM3uChannels(merged.channels);
     setSavedM3uPlaylists(merged.playlists);
     setNavSection('discover');
+    setVpnMode(false);
     setSelectedCategory('Custom');
   };
 
   const handleXtreamConnected = (session: XtreamMemorySession) => {
     setXtreamSession(session);
     setNavSection('discover');
+    setVpnMode(false);
     setSelectedCategory('Custom');
   };
 
@@ -490,15 +643,44 @@ export default function App() {
           activeChannelId={activeChannel.id}
           selectedCategory={selectedCategory}
           categoryCounts={categoryCounts}
+          vpnMode={vpnMode}
+          vpnCategory={vpnCategory}
+          vpnTabCount={vpnTabCount}
+          vpnCountryBuckets={vpnCountryBuckets}
+          vpnTotalInCategory={activeVpnGeoList.length}
+          selectedVpnCountry={selectedVpnCountry}
+          detectedRegion={detectedRegion}
           epgPrograms={epgPrograms}
           isLoadingCategory={Boolean(activeFeedKey && loadingFeedKey === activeFeedKey)}
           categoryError={activeFeedKey ? feedError : null}
           searchQuery={searchQuery}
           favoriteIds={favoriteIds}
           onSelectCategory={(cat) => {
+            setVpnMode(false);
             setSelectedCategory(cat);
+            const maybeKey = categoryToFeedKey(cat);
+            if (maybeKey) {
+              setVpnCategory(maybeKey);
+              setSelectedVpnCountry('ALL');
+            }
             setFeedRetryToken(0);
           }}
+          onEnterVpnMode={() => {
+            const currentKey = categoryToFeedKey(selectedCategory);
+            if (currentKey) {
+              setVpnCategory(currentKey);
+            }
+            setSelectedVpnCountry('ALL');
+            setVpnMode(true);
+            setFeedRetryToken(0);
+          }}
+          onSelectVpnCategory={(key) => {
+            setVpnCategory(key);
+            setSelectedVpnCountry('ALL');
+            setFeedRetryToken(0);
+          }}
+          onSelectVpnCountry={setSelectedVpnCountry}
+          onRefreshRegion={() => void detectVpnRegion()}
           onRetryCategory={() => setFeedRetryToken((n) => n + 1)}
           onSearchChange={setSearchQuery}
           onSelectChannel={handleSelectChannel}

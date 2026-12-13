@@ -22,9 +22,14 @@ import {
 } from './proxyConfig';
 import {
   IPTV_CATEGORY_FEEDS,
+  buildCountryFilterBuckets,
   categoryToFeedKey,
   curateCategoryFeedChannels,
+  curateCategoryFeedChannelsSplit,
+  extractCountryCode,
   isGeoBlockedOrIntermittentChannel,
+  resolveCountryName,
+  stripGeoBlockedLabel,
 } from './iptvFeeds';
 import {
   formatEpgStartTime,
@@ -67,9 +72,12 @@ javascript:alert(2)
   assert.equal(parsed.length, 2);
   assert.equal(parsed[0].name, 'Nickelodeon HD');
   assert.equal(parsed[0].tvgId, 'nick.us');
+  assert.equal(parsed[0].countryCode, 'US');
+  assert.equal(parsed[0].countryName, 'United States');
   assert.equal(parsed[0].category, 'Kids');
   assert.equal(parsed[1].category, 'Sports');
   assert.equal(parsed[1].logoUrl, undefined);
+  assert.equal(parsed[1].countryName, 'Unknown Region');
 });
 
 test('transformXtreamStreams marks channels as ephemeralSource xtream so they stay out of localStorage', () => {
@@ -178,63 +186,121 @@ test('iptvFeeds prioritizes HTTPS streams ahead of HTTP, deduplicates, and caps 
   assert.equal(isGeoBlockedOrIntermittentChannel('Rally TV [Not 24/7]'), true);
   assert.equal(isGeoBlockedOrIntermittentChannel('Red Bull TV (1080p)'), false);
 
-  const curated = curateCategoryFeedChannels(
-    [
-      {
-        id: '1',
-        tvgId: 'http.sports',
-        name: 'HTTP Channel',
-        category: 'Custom',
-        sourceType: 'Live HLS',
-        streamUrl: 'http://cdn.example.com/a.m3u8',
-      },
-      {
-        id: '2',
-        tvgId: 'https.sports',
-        name: 'HTTPS Channel',
-        category: 'Custom',
-        sourceType: 'Live HLS',
-        streamUrl: 'https://cdn.example.com/b.m3u8',
-      },
-      {
-        id: '3',
-        name: 'Duplicate HTTPS',
-        category: 'Custom',
-        sourceType: 'Live HLS',
-        streamUrl: 'https://cdn.example.com/b.m3u8',
-      },
-      {
-        id: '4',
-        name: 'Broken Local',
-        category: 'Custom',
-        sourceType: 'Live HLS',
-        streamUrl: 'http://localhost:8000/bad.m3u8',
-      },
-      {
-        id: '5',
-        name: 'Regional Sports [Geo-blocked]',
-        category: 'Custom',
-        sourceType: 'Live HLS',
-        streamUrl: 'https://cdn.example.com/geo.m3u8',
-      },
-      {
-        id: '6',
-        name: 'Event Feed [Not 24/7]',
-        category: 'Custom',
-        sourceType: 'Live HLS',
-        streamUrl: 'https://cdn.example.com/not247.m3u8',
-      },
-    ],
-    'Sports',
-    100,
-  );
+  const sampleFeed = [
+    {
+      id: '1',
+      tvgId: 'http.us',
+      name: 'HTTP Channel',
+      category: 'Custom' as const,
+      sourceType: 'Live HLS' as const,
+      streamUrl: 'http://cdn.example.com/a.m3u8',
+      countryName: 'Unknown Region',
+    },
+    {
+      id: '2',
+      tvgId: 'https.de',
+      name: 'HTTPS Channel',
+      category: 'Custom' as const,
+      sourceType: 'Live HLS' as const,
+      streamUrl: 'https://cdn.example.com/b.m3u8',
+      countryName: 'Unknown Region',
+    },
+    {
+      id: '3',
+      name: 'Duplicate HTTPS',
+      category: 'Custom' as const,
+      sourceType: 'Live HLS' as const,
+      streamUrl: 'https://cdn.example.com/b.m3u8',
+      countryName: 'Unknown Region',
+    },
+    {
+      id: '4',
+      name: 'Broken Local',
+      category: 'Custom' as const,
+      sourceType: 'Live HLS' as const,
+      streamUrl: 'http://localhost:8000/bad.m3u8',
+      countryName: 'Unknown Region',
+    },
+    {
+      id: '5',
+      tvgId: 'BBCNews.uk@SD',
+      name: 'BBC News (720p) [Geo-blocked]',
+      category: 'Custom' as const,
+      sourceType: 'Live HLS' as const,
+      streamUrl: 'https://cdn.example.com/geo-uk.m3u8',
+      countryName: 'Unknown Region',
+    },
+    {
+      id: '6',
+      tvgId: 'CBCNews.ca',
+      name: 'CBC News [Geo-blocked]',
+      category: 'Custom' as const,
+      sourceType: 'Live HLS' as const,
+      streamUrl: 'https://cdn.example.com/geo-ca.m3u8',
+      countryName: 'Unknown Region',
+    },
+    {
+      id: '7',
+      name: 'Event Feed [Not 24/7]',
+      category: 'Custom' as const,
+      sourceType: 'Live HLS' as const,
+      streamUrl: 'https://cdn.example.com/not247.m3u8',
+      countryName: 'Unknown Region',
+    },
+  ];
 
+  const curated = curateCategoryFeedChannels(sampleFeed, 'Sports', 100);
   assert.equal(curated.length, 2);
   assert.equal(curated[0].name, 'HTTPS Channel');
-  assert.equal(curated[0].tvgId, 'https.sports');
+  assert.equal(curated[0].tvgId, 'https.de');
+  assert.equal(curated[0].countryCode, 'DE');
+  assert.equal(curated[0].countryName, 'Germany');
   assert.equal(curated[0].category, 'Sports');
   assert.equal(curated[1].name, 'HTTP Channel');
-  assert.equal(curated[1].tvgId, 'http.sports');
+  assert.equal(curated[1].countryCode, 'US');
+  assert.equal(curated[1].countryName, 'United States');
+
+  const split = curateCategoryFeedChannelsSplit(sampleFeed, 'Sports', 100);
+  assert.equal(split.channels.length, 2);
+  assert.equal(split.geoRestrictedChannels.length, 2);
+  assert.equal(split.geoRestrictedChannels[0].isGeoRestricted, true);
+  assert.equal(split.geoRestrictedChannels[0].name, 'BBC News (720p)');
+  assert.equal(split.geoRestrictedChannels[0].countryCode, 'GB');
+  assert.equal(split.geoRestrictedChannels[0].countryName, 'United Kingdom');
+  assert.equal(split.geoRestrictedChannels[1].name, 'CBC News');
+  assert.equal(split.geoRestrictedChannels[1].countryCode, 'CA');
+  assert.equal(split.geoRestrictedChannels[1].countryName, 'Canada');
+});
+
+test('country extraction, Intl.DisplayNames resolution, and country filter buckets work accurately', () => {
+  assert.equal(extractCountryCode('CNN.us'), 'US');
+  assert.equal(extractCountryCode('ITV1.uk@HD'), 'GB');
+  assert.equal(extractCountryCode('NHKWorld.jp'), 'JP');
+  assert.equal(extractCountryCode('NoCountry'), undefined);
+  assert.equal(extractCountryCode('NoCountry', 'ca'), 'CA');
+
+  assert.equal(resolveCountryName('US'), 'United States');
+  assert.equal(resolveCountryName('UK'), 'United Kingdom');
+  assert.equal(resolveCountryName('CA'), 'Canada');
+  assert.equal(resolveCountryName(undefined), 'Unknown Region');
+
+  assert.equal(
+    stripGeoBlockedLabel('TSN 1 (1080p) [Geo-blocked]'),
+    'TSN 1 (1080p)',
+  );
+
+  const buckets = buildCountryFilterBuckets([
+    { id: 'a', name: 'A', category: 'Sports', sourceType: 'Live HLS', countryName: 'Unknown Region' },
+    { id: 'b', name: 'B', category: 'Sports', sourceType: 'Live HLS', countryCode: 'CA', countryName: 'Canada' },
+    { id: 'c', name: 'C', category: 'Sports', sourceType: 'Live HLS', countryCode: 'US', countryName: 'United States' },
+    { id: 'd', name: 'D', category: 'Sports', sourceType: 'Live HLS', countryCode: 'US', countryName: 'United States' },
+  ]);
+  assert.equal(buckets.length, 3);
+  assert.equal(buckets[0].countryName, 'United States');
+  assert.equal(buckets[0].count, 2);
+  assert.equal(buckets[1].countryName, 'Canada');
+  assert.equal(buckets[1].count, 1);
+  assert.equal(buckets[2].countryName, 'Unknown Region');
 });
 
 test('Cloudflare Worker handles OPTIONS CORS preflight with Expose-Headers * and blocks SSRF targets', async () => {
@@ -256,6 +322,21 @@ test('Cloudflare Worker handles OPTIONS CORS preflight with Expose-Headers * and
     new Request('https://proxy.workers.dev/?url=http://localhost:3000/secret'),
   );
   assert.equal(loopbackBlocked.status, 400);
+});
+
+test('Cloudflare Worker GET /region returns request.cf.country with CORS headers and no-store', async () => {
+  const reqWithCf = new Request('https://proxy.workers.dev/region');
+  Object.defineProperty(reqWithCf, 'cf', { value: { country: 'CA' } });
+  const resWithCf = await worker.fetch(reqWithCf);
+  assert.equal(resWithCf.status, 200);
+  assert.equal(resWithCf.headers.get('Access-Control-Allow-Origin'), '*');
+  assert.equal(resWithCf.headers.get('Cache-Control'), 'no-store');
+  assert.deepEqual(await resWithCf.json(), { countryCode: 'CA' });
+
+  const reqNoCf = new Request('https://proxy.workers.dev/region');
+  const resNoCf = await worker.fetch(reqNoCf);
+  assert.equal(resNoCf.status, 200);
+  assert.deepEqual(await resNoCf.json(), { countryCode: null });
 });
 
 test('Cloudflare Worker rewrites M3U8 relative paths, absolute URLs, and URI attributes cleanly', async () => {
@@ -358,6 +439,7 @@ test('recordRecentlyWatched, channel filtering, and playlist merge work cleanly'
         sourceType: 'Live HLS',
         streamUrl: 'https://example.com/kids.m3u8',
         playlistId: 'pl-kids',
+        countryName: 'Unknown Region',
       },
     ],
   });

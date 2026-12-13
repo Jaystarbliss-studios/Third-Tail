@@ -1,4 +1,5 @@
 import type { Channel, ChannelCategory } from '../types/channel';
+import { extractCountryCode, resolveCountryName } from './iptvFeeds';
 import { sanitizeMediaUrl } from './urlSecurity';
 
 export interface XtreamRawCategory {
@@ -88,6 +89,7 @@ export function parseM3U(
     logoUrl?: string;
     groupTitle?: string;
     tvgId?: string;
+    tvgCountry?: string;
   } | null = null;
 
   for (let i = 0; i < lines.length; i++) {
@@ -100,6 +102,7 @@ export function parseM3U(
       const displayName =
         commaIndex !== -1 ? line.slice(commaIndex + 1).trim() : '';
       const tvgId = extractExtinfAttr(line, 'tvg-id');
+      const tvgCountry = extractExtinfAttr(line, 'tvg-country');
       const tvgName = extractExtinfAttr(line, 'tvg-name');
       const logoUrl = sanitizeMediaUrl(extractExtinfAttr(line, 'tvg-logo'));
       const groupTitle = extractExtinfAttr(line, 'group-title');
@@ -109,6 +112,7 @@ export function parseM3U(
         logoUrl,
         groupTitle,
         tvgId: tvgId || undefined,
+        tvgCountry: tvgCountry || undefined,
       };
       continue;
     }
@@ -126,6 +130,11 @@ export function parseM3U(
     const name = pendingMeta?.name || `Stream ${channels.length + 1}`;
     const groupTitle = pendingMeta?.groupTitle;
     const category = normalizeImportedCategory(groupTitle);
+    const countryCode = extractCountryCode(
+      pendingMeta?.tvgId,
+      pendingMeta?.tvgCountry,
+    );
+    const countryName = resolveCountryName(countryCode);
 
     channels.push({
       id: makeStableChannelId(playlistId, channels.length + 1, name),
@@ -138,6 +147,8 @@ export function parseM3U(
       logoUrl: pendingMeta?.logoUrl,
       playlistId,
       tvgId: pendingMeta?.tvgId,
+      countryCode,
+      countryName,
     });
 
     pendingMeta = null;
@@ -208,6 +219,7 @@ export function transformXtreamStreams(params: {
       playlistId,
       ephemeralSource: 'xtream',
       xtreamStreamId: rawStreamId,
+      countryName: 'Unknown Region',
     });
   }
 

@@ -11,7 +11,7 @@ import {
 } from './src/lib/m3uParser';
 import {
   IPTV_CATEGORY_FEEDS,
-  curateCategoryFeedChannels,
+  curateCategoryFeedChannelsSplit,
   isDynamicFeedKey,
   type DynamicFeedKey,
 } from './src/lib/iptvFeeds';
@@ -31,6 +31,7 @@ const EPG_CACHE_TTL_MS = 14_400 * 1000; // 4 hour cache matching revalidate: 144
 
 interface CachedCategoryFeed {
   channels: Channel[];
+  geoRestrictedChannels: Channel[];
   fetchedAt: number;
 }
 
@@ -202,7 +203,9 @@ async function startServer() {
         category: feedDef.label,
         key: rawCat,
         channels: cached.channels,
+        geoRestrictedChannels: cached.geoRestrictedChannels,
         count: cached.channels.length,
+        geoRestrictedCount: cached.geoRestrictedChannels.length,
         cached: true,
         fetchedAt: new Date(cached.fetchedAt).toISOString(),
       });
@@ -213,11 +216,16 @@ async function startServer() {
       const { text } = await safeFetchText(feedDef.url);
       const parsed = parseM3U(text, {
         playlistId: `iptv-${rawCat}`,
-        maxChannels: 500,
+        maxChannels: 800,
       });
-      const curated = curateCategoryFeedChannels(parsed, feedDef.label, 100);
+      const { channels: curated, geoRestrictedChannels } =
+        curateCategoryFeedChannelsSplit(parsed, feedDef.label, 100);
 
-      categoryFeedCache.set(rawCat, { channels: curated, fetchedAt: now });
+      categoryFeedCache.set(rawCat, {
+        channels: curated,
+        geoRestrictedChannels,
+        fetchedAt: now,
+      });
       res.setHeader(
         'Cache-Control',
         'public, max-age=3600, stale-while-revalidate=600',
@@ -226,7 +234,9 @@ async function startServer() {
         category: feedDef.label,
         key: rawCat,
         channels: curated,
+        geoRestrictedChannels,
         count: curated.length,
+        geoRestrictedCount: geoRestrictedChannels.length,
         cached: false,
         fetchedAt: new Date(now).toISOString(),
       });
@@ -237,7 +247,9 @@ async function startServer() {
           category: feedDef.label,
           key: rawCat,
           channels: cached.channels,
+          geoRestrictedChannels: cached.geoRestrictedChannels,
           count: cached.channels.length,
+          geoRestrictedCount: cached.geoRestrictedChannels.length,
           cached: true,
           fetchedAt: new Date(cached.fetchedAt).toISOString(),
         });

@@ -236,6 +236,28 @@ export default {
     }
 
     const requestUrl = new URL(request.url);
+
+    // Lightweight active VPN / IP region lookup endpoint
+    if (requestUrl.pathname === '/region') {
+      const rawCountry =
+        request.cf && typeof request.cf.country === 'string'
+          ? request.cf.country.trim().toUpperCase()
+          : null;
+      const countryCode =
+        rawCountry && /^[A-Z]{2}$/.test(rawCountry) ? rawCountry : null;
+      return new Response(
+        method === 'HEAD' ? null : JSON.stringify({ countryCode }),
+        {
+          status: 200,
+          headers: {
+            ...BASE_CORS_HEADERS,
+            'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': 'no-store',
+          },
+        },
+      );
+    }
+
     const targetParam = requestUrl.searchParams.get('url');
     const refererParam = requestUrl.searchParams.get('referer');
 
