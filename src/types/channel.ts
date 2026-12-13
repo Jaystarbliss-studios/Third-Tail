@@ -1,0 +1,103 @@
+export type ChannelCategory =
+  | 'Featured'
+  | 'Sports'
+  | 'Documentary'
+  | 'News'
+  | 'Kids'
+  | 'Animation'
+  | 'Movies'
+  | 'Custom';
+
+export type DirectoryCategory = ChannelCategory;
+
+export type PlayerSourceMode = 'direct' | 'proxied' | 'fallback';
+
+export type ChannelArtworkTheme =
+  | 'aljazeera'
+  | 'france24'
+  | 'nasa'
+  | 'redbull'
+  | 'nickelodeon'
+  | 'disney'
+  | 'cinema'
+  | 'lofi'
+  | 'default';
+
+export type FallbackSource =
+  | { type: 'youtube-video'; videoId: string }
+  | { type: 'youtube-playlist'; playlistId: string }
+  | { type: 'youtube-channel-link'; channelUrl: string; label?: string };
+
+export type ChannelSourceLabel =
+  | 'Live HLS'
+  | 'Proxied HLS'
+  | 'Official YouTube'
+  | 'YouTube Playlist'
+  | 'Official Channel';
+
+export interface Channel {
+  id: string;
+  name: string;
+  category: ChannelCategory;
+  /** Honest primary source classification */
+  sourceType: ChannelSourceLabel;
+  /** Optional subtitle or program descriptor */
+  description?: string;
+  /** Country or network provenance */
+  network?: string;
+  /** Direct browser-playable HLS (.m3u8) stream URL */
+  streamUrl?: string;
+  /** Optional Referer hint forwarded to Cloudflare Worker when relaying */
+  streamReferer?: string;
+  /** Strongly typed YouTube fallback or official channel link */
+  fallback?: FallbackSource;
+  /** Optional external channel logo (e.g. from M3U tvg-logo or Xtream stream_icon) */
+  logoUrl?: string;
+  /** Highlights the channel in the top Featured Strip */
+  featured?: boolean;
+  /** Art-directed backdrop theme for Featured Strip tiles */
+  artworkTheme?: ChannelArtworkTheme;
+  /** Playlist ID if imported via M3U or Xtream Codes */
+  playlistId?: string;
+  /** Distinguishes ephemeral in-memory Xtream channels from persisted M3U channels */
+  ephemeralSource?: 'xtream';
+  /** Original group-title from M3U or Xtream category name */
+  groupTitle?: string;
+  /** XMLTV channel identifier (tvg-id) for EPG Now Playing & Up Next lookup */
+  tvgId?: string;
+}
+
+export interface EpgProgram {
+  title: string;
+  description?: string;
+  start: number;
+  end: number;
+}
+
+export interface EpgEntry {
+  now?: EpgProgram;
+  next?: {
+    title: string;
+    start: number;
+    end: number;
+  };
+}
+
+export type EpgProgramMap = Record<string, EpgEntry>;
+
+export interface SavedPlaylist {
+  id: string;
+  name: string;
+  sourceType: 'm3u' | 'xtream';
+  sourceLabel: string;
+  importedAt: string;
+  channelCount: number;
+}
+
+export interface XtreamMemorySession {
+  serverUrl: string;
+  username: string;
+  password: string;
+  playlist: SavedPlaylist;
+  channels: Channel[];
+}

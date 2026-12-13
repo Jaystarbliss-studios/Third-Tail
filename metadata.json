@@ -1,0 +1,6 @@
+{
+  "name": "Third Tail",
+  "description": "Minimalist hybrid IPTV and live streaming platform with direct browser HLS playback, automatic YouTube failover, and M3U/Xtream playlist importing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,99 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-sans: "DM Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-cream: #FAF8FA;
+  --color-ink: #1F1D2B;
+  --color-muted: #6E6B7B;
+  --color-accent: #7C69EF;
+  --color-accent-hover: #6B8AFD;
+  --color-strawberry-soft: #FDE4EC;
+  --color-strawberry: #F8C8DC;
+  --color-lavender-soft: #EDE6FA;
+  --color-lavender: #C4B5FD;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--color-cream);
+    color: var(--color-ink);
+    scroll-behavior: smooth;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+}
+
+/* Slow, serene milky wave drift animations — compositor-only transforms */
+@keyframes milky-drift-a {
+  0%, 100% {
+    transform: translate3d(0%, 0%, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(3%, -2.5%, 0) scale(1.04);
+  }
+}
+
+@keyframes milky-drift-b {
+  0%, 100% {
+    transform: translate3d(0%, 0%, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(-3.5%, 2%, 0) scale(1.05);
+  }
+}
+
+@keyframes milky-wave-slide {
+  0%, 100% {
+    transform: translate3d(0%, 0%, 0);
+  }
+  50% {
+    transform: translate3d(-2.5%, 1.2%, 0);
+  }
+}
+
+.animate-milky-a {
+  animation: milky-drift-a 28s ease-in-out infinite;
+  will-change: transform;
+}
+
+.animate-milky-b {
+  animation: milky-drift-b 34s ease-in-out infinite;
+  will-change: transform;
+}
+
+.animate-milky-wave {
+  animation: milky-wave-slide 38s ease-in-out infinite;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-milky-a,
+  .animate-milky-b,
+  .animate-milky-wave {
+    animation: none;
+  }
+}
+
+/* Clean, minimal custom scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(31, 29, 43, 0.14);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(124, 105, 239, 0.4);
+}
