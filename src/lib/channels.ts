@@ -2,7 +2,8 @@ import type { Channel } from '../types/channel';
 
 /**
  * Third Tail curated Featured lineup so the homepage opens immediately with
- * reliable global live HLS channels (plus Nickelodeon & Disney typed fallbacks).
+ * reliable global live HLS channels (including English, German, French, and Arabic
+ * international public broadcasts, plus Nickelodeon & Disney typed fallbacks).
  * Main global categories (Sports, Documentary, News, Kids, Animation, Movies)
  * dynamically load daily-updated feeds from iptv-org via /api/category-feed.
  */
@@ -12,9 +13,11 @@ export const DEMO_KIDS_M3U_URL =
 export const BUILTIN_CHANNELS: Channel[] = [
   {
     id: 'dw-news-en',
+    channelNumber: 101,
     tvgId: 'DWEnglish.de',
     countryCode: 'DE',
     countryName: 'Germany',
+    language: 'English',
     name: 'DW News',
     category: 'News',
     sourceType: 'Live HLS',
@@ -32,9 +35,11 @@ export const BUILTIN_CHANNELS: Channel[] = [
   },
   {
     id: 'al-jazeera-en',
+    channelNumber: 102,
     tvgId: 'AlJazeeraEnglish.qa',
     countryCode: 'QA',
     countryName: 'Qatar',
+    language: 'English',
     name: 'Al Jazeera English',
     category: 'News',
     sourceType: 'Live HLS',
@@ -51,9 +56,11 @@ export const BUILTIN_CHANNELS: Channel[] = [
   },
   {
     id: 'red-bull-tv',
+    channelNumber: 103,
     tvgId: 'RedBullTV.at',
     countryCode: 'AT',
     countryName: 'Austria',
+    language: 'English',
     name: 'Red Bull TV',
     category: 'Sports',
     sourceType: 'Live HLS',
@@ -67,9 +74,11 @@ export const BUILTIN_CHANNELS: Channel[] = [
   },
   {
     id: 'nasa-tv-public',
+    channelNumber: 104,
     tvgId: 'NASATV.us',
     countryCode: 'US',
     countryName: 'United States',
+    language: 'English',
     name: 'NASA TV Public',
     category: 'Documentary',
     sourceType: 'Live HLS',
@@ -87,9 +96,11 @@ export const BUILTIN_CHANNELS: Channel[] = [
   },
   {
     id: 'nickelodeon-live',
+    channelNumber: 105,
     tvgId: 'Nickelodeon.us',
     countryCode: 'US',
     countryName: 'United States',
+    language: 'English',
     name: 'Nickelodeon',
     category: 'Kids',
     sourceType: 'YouTube Playlist',
@@ -107,9 +118,11 @@ export const BUILTIN_CHANNELS: Channel[] = [
   },
   {
     id: 'disney-channel-live',
+    channelNumber: 106,
     tvgId: 'DisneyChannel.us',
     countryCode: 'US',
     countryName: 'United States',
+    language: 'English',
     name: 'Disney Channel',
     category: 'Kids',
     sourceType: 'YouTube Playlist',
@@ -126,9 +139,11 @@ export const BUILTIN_CHANNELS: Channel[] = [
   },
   {
     id: 'france-24-en',
+    channelNumber: 107,
     tvgId: 'France24English.fr',
     countryCode: 'FR',
     countryName: 'France',
+    language: 'English',
     name: 'France 24 English',
     category: 'News',
     sourceType: 'Live HLS',
@@ -144,9 +159,76 @@ export const BUILTIN_CHANNELS: Channel[] = [
     artworkTheme: 'france24',
   },
   {
-    id: 'lofi-girl-radio',
+    id: 'dw-deutsch',
+    channelNumber: 108,
+    tvgId: 'DWDeutsch.de',
+    countryCode: 'DE',
+    countryName: 'Germany',
+    language: 'German',
+    name: 'DW Deutsch',
+    category: 'News',
+    sourceType: 'Live HLS',
+    network: 'Deutsche Welle · Berlin',
+    description:
+      'Live German-language international news, culture, and European analysis directly from Deutsche Welle.',
+    streamUrl:
+      'https://dwamdstream102.akamaized.net/hls/live/2015525/dwstream102/index.m3u8',
+    fallback: {
+      type: 'youtube-channel-link',
+      channelUrl: 'https://www.youtube.com/@dwdeutsch',
+      label: 'Open Official DW Deutsch Channel',
+    },
+    artworkTheme: 'france24',
+  },
+  {
+    id: 'africanews-fr',
+    channelNumber: 109,
+    tvgId: 'AfricanewsFrench.cg',
     countryCode: 'FR',
     countryName: 'France',
+    language: 'French',
+    name: 'Africanews Français',
+    category: 'News',
+    sourceType: 'Live HLS',
+    network: 'Euronews · Lyon',
+    description:
+      'Actualités internationales et africaines en direct en français diffusées en HLS public.',
+    streamUrl:
+      'https://cdn-euronews.akamaized.net/live/eds/africanews-fr/25050/index.m3u8',
+    fallback: {
+      type: 'youtube-channel-link',
+      channelUrl: 'https://www.youtube.com/@africanewsfr',
+      label: 'Open Official Africanews Français Channel',
+    },
+    artworkTheme: 'france24',
+  },
+  {
+    id: 'al-jazeera-ar',
+    channelNumber: 110,
+    tvgId: 'AlJazeeraArabic.qa',
+    countryCode: 'QA',
+    countryName: 'Qatar',
+    language: 'Arabic',
+    name: 'Al Jazeera Arabic',
+    category: 'News',
+    sourceType: 'Live HLS',
+    network: 'Al Jazeera Media Network · Doha',
+    description:
+      '24/7 live Arabic-language international news coverage and studio broadcasts via free-to-air HLS.',
+    streamUrl: 'https://live-hls-apps-aja-fa.getaj.net/AJA/index.m3u8',
+    fallback: {
+      type: 'youtube-channel-link',
+      channelUrl: 'https://www.youtube.com/@aljazeera',
+      label: 'Open Official Al Jazeera Arabic Channel',
+    },
+    artworkTheme: 'aljazeera',
+  },
+  {
+    id: 'lofi-girl-radio',
+    channelNumber: 111,
+    countryCode: 'FR',
+    countryName: 'France',
+    language: 'English',
     name: 'Lofi Girl — Beats 24/7',
     category: 'Animation',
     sourceType: 'Official YouTube',
@@ -161,8 +243,10 @@ export const BUILTIN_CHANNELS: Channel[] = [
   },
   {
     id: 'cartoon-network-hub',
+    channelNumber: 112,
     countryCode: 'US',
     countryName: 'United States',
+    language: 'English',
     name: 'Cartoon Network',
     category: 'Animation',
     sourceType: 'Official Channel',
@@ -177,8 +261,10 @@ export const BUILTIN_CHANNELS: Channel[] = [
   },
   {
     id: 'blender-open-cinema',
+    channelNumber: 113,
     countryCode: 'NL',
     countryName: 'Netherlands',
+    language: 'English',
     name: 'Open Cinema — Big Buck Bunny',
     category: 'Movies',
     sourceType: 'Live HLS',

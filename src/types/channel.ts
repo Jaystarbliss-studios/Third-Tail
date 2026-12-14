@@ -35,10 +35,16 @@ export type ChannelSourceLabel =
   | 'YouTube Playlist'
   | 'Official Channel';
 
+export type ChannelSortOrder = 'number' | 'name-asc' | 'name-desc' | 'language';
+
 export interface Channel {
   id: string;
+  /** Dedicated 3-digit TV channel number (e.g. 101-999) for direct tuning */
+  channelNumber?: number;
   name: string;
   category: ChannelCategory;
+  /** Primary broadcast language (e.g. English, German, French, Arabic) */
+  language?: string;
   /** Honest primary source classification */
   sourceType: ChannelSourceLabel;
   /** Optional subtitle or program descriptor */
@@ -71,10 +77,18 @@ export interface Channel {
   xtreamStreamId?: string;
   /** True when the broadcaster flags the stream as [Geo-blocked] */
   isGeoRestricted?: boolean;
+  /** Explicit warning note explaining iptv-org geo-restriction metadata */
+  geoRestrictionNote?: string;
   /** 2-letter ISO 3166-1 alpha-2 country code extracted from tvg-id or tvg-country */
   countryCode?: string;
+  /** Explicit alias for channel-origin ISO country code */
+  originCountryCode?: string;
   /** Human-readable region name (falls back to 'Unknown Region') */
   countryName: string;
+  /** Explicit alias for channel-origin country display name */
+  originCountryName?: string;
+  /** Optional broadcast region or group descriptor */
+  broadcastRegion?: string;
 }
 
 export interface EpgProgram {

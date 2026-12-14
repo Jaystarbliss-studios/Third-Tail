@@ -2,15 +2,15 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { LogOut } from 'lucide-react';
 import { MilkyBackdrop } from './components/MilkyBackdrop';
 import { TopNav, type NavSection } from './components/TopNav';
-import { HybridPlayer } from './components/HybridPlayer';
-import { NowPlayingBar } from './components/NowPlayingBar';
-import { FeaturedStrip } from './components/FeaturedStrip';
+import { FeaturedHero, FeaturedStrip } from './components/FeaturedStrip';
 import { RecentlyWatchedStrip } from './components/RecentlyWatchedStrip';
 import {
   ChannelDirectory,
   type DetectedVpnRegionState,
 } from './components/ChannelDirectory';
 import { PlaylistImporter } from './components/PlaylistImporter';
+import { WatchPage } from './components/WatchPage';
+import type { SidebarGuideScope } from './components/WatchSidebar';
 import { BUILTIN_CHANNELS } from './lib/channels';
 import {
   STORAGE_KEYS,
@@ -22,6 +22,19 @@ import {
   safeReadStorage,
   safeWriteStorage,
 } from './lib/channelFilters';
+import {
+  CHANNEL_NUMBER_RANGES,
+  assignChannelNumbers,
+  buildCountryBuckets,
+  buildLanguageBuckets,
+  buildWatchPath,
+  findChannelByNumber,
+  formatChannelNumber,
+  getAdjacentChannel,
+  parseAppRoute,
+  resolveChannelFromRouteRef,
+  type AppRoute,
+} from './lib/channelGuide';
 import {
   buildCountryFilterBuckets,
   categoryToFeedKey,
@@ -38,9 +51,11 @@ import {
 } from './lib/proxyConfig';
 import type {
   Channel,
+  ChannelSortOrder,
   DirectoryCategory,
   EpgEntry,
   EpgProgramMap,
+  PlayerSourceMode,
   ProxyRelayKind,
   SavedPlaylist,
   XtreamMemorySession,
@@ -49,6 +64,19 @@ import type {
 interface DynamicFeedBucket {
   channels: Channel[];
   geoRestrictedChannels: Channel[];
+}
+
+function inferFeedKeyFromChannelNumber(channelRef: string): DynamicFeedKey | null {
+  const num = Number.parseInt(channelRef.replace(/\D/g, ''), 10);
+  if (!Number.isFinite(num)) return null;
+  if (num >= 201 && num < 300) return 'news';
+  if (num >= 301 && num < 400) return 'sports';
+  if (num >= 401 && num < 500) return 'documentary';
+  if (num >= 501 && num < 600) return 'kids';
+  if (num >= 601 && num < 700) return 'animation';
+  if (num >= 701 && num < 800) return 'movies';
+  if (num >= 801 && num < 900) return 'news';
+  return null;
 }
 
 export default function App() {
@@ -110,14 +138,31 @@ export default function App() {
     return { ok: true as const, normalized };
   }, []);
 
-  const [navSection, setNavSection] = useState<NavSection>('discover');
+  // Multi-page route state synced with History API ('/' | '/favorites' | '/watch/:channelNumber')
+  const [route, setRoute] = useState<AppRoute>(() =>
+    typeof window !== 'undefined'
+      ? parseAppRoute(window.location.pathname)
+      : { page: 'browse', section: 'discover' },
+  );
+
+  const [navSection, setNavSection] = useState<NavSection>(() =>
+    route.page === 'browse' ? route.section : 'discover',
+  );
   const [selectedCategory, setSelectedCategory] =
     useState<DirectoryCategory>('Featured');
+  const [selectedLanguage, setSelectedLanguage] = useState<string>('ALL');
+  const [sortBy, setSortBy] = useState<ChannelSortOrder>('number');
   const [vpnMode, setVpnMode] = useState(false);
   const [vpnCategory, setVpnCategory] = useState<DynamicFeedKey>('news');
   const [selectedVpnCountry, setSelectedVpnCountry] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [importerOpen, setImporterOpen] = useState(false);
+
+  // Watch Page collapsible sidebar guide state
+  const [sidebarScope, setSidebarScope] = useState<SidebarGuideScope>('Featured');
+  const [sidebarLanguage, setSidebarLanguage] = useState<string>('ALL');
+  const [sidebarCountry, setSidebarCountry] = useState<string>('ALL');
+  const [sidebarSearch, setSidebarSearch] = useState<string>('');
 
   // Active VPN / IP region detection via external Cloudflare Worker GET /region
   const [detectedRegion, setDetectedRegion] = useState<DetectedVpnRegionState>({
@@ -161,9 +206,15 @@ export default function App() {
   const [feedError, setFeedError] = useState<string | null>(null);
   const [feedRetryToken, setFeedRetryToken] = useState(0);
 
-  const [activeChannelId, setActiveChannelId] = useState<string>(
-    BUILTIN_CHANNELS[0].id,
-  );
+  const [activeChannelId, setActiveChannelId] = useState<string>(() => {
+    if (route.page === 'watch') {
+      const matched = resolveChannelFromRouteRef(BUILTIN_CHANNELS, route.channelRef);
+      if (matched) return matched.id;
+    }
+    return BUILTIN_CHANNELS[0].id;
+  });
+  const [activePlayerMode, setActivePlayerMode] =
+    useState<PlayerSourceMode>('direct');
   const [epgPrograms, setEpgPrograms] = useState<EpgProgramMap>({});
   const [xtreamEpgCache, setXtreamEpgCache] = useState<Record<string, EpgEntry>>(
     {},
@@ -221,10 +272,10 @@ export default function App() {
 
   // Auto-detect active VPN / IP region whenever entering VPN / Region-Locked mode
   useEffect(() => {
-    if (navSection === 'discover' && vpnMode) {
+    if (route.page === 'browse' && navSection === 'discover' && vpnMode) {
       void detectVpnRegion();
     }
-  }, [navSection, vpnMode, detectVpnRegion]);
+  }, [route.page, navSection, vpnMode, detectVpnRegion]);
 
   // Fetch optional lightweight XMLTV Now Playing & Up Next EPG data once on mount
   useEffect(() => {
@@ -249,13 +300,25 @@ export default function App() {
     };
   }, []);
 
-  // Determine which dynamic feed key is active (either main category tab or VPN / Region-Locked feed)
-  const activeFeedKey: DynamicFeedKey | null =
-    navSection === 'discover'
-      ? vpnMode
-        ? vpnCategory
-        : categoryToFeedKey(selectedCategory)
-      : null;
+  // Determine which dynamic feed key is needed by the active Browse tab OR the Watch Sidebar / direct URL
+  const activeFeedKey: DynamicFeedKey | null = useMemo(() => {
+    if (route.page === 'watch') {
+      if (sidebarScope === 'Geo-Restricted') {
+        return vpnCategory;
+      }
+      if (sidebarScope !== 'Featured' && sidebarScope !== 'Favorites' && sidebarScope !== 'Custom') {
+        const key = categoryToFeedKey(sidebarScope);
+        if (key) return key;
+      }
+      return inferFeedKeyFromChannelNumber(route.channelRef);
+    }
+
+    if (navSection === 'discover') {
+      return vpnMode ? vpnCategory : categoryToFeedKey(selectedCategory);
+    }
+
+    return null;
+  }, [route, sidebarScope, vpnCategory, navSection, vpnMode, selectedCategory]);
 
   const isActiveFeedLoaded = Boolean(activeFeedKey && dynamicFeeds[activeFeedKey]);
 
@@ -280,13 +343,22 @@ export default function App() {
           throw new Error(data?.error || 'Failed to load live category feed.');
         }
         if (!cancelled && Array.isArray(data.channels)) {
+          const rangeStart = CHANNEL_NUMBER_RANGES[activeFeedKey];
+          const numberedGlobal = assignChannelNumbers(
+            data.channels as Channel[],
+            rangeStart,
+          );
+          const numberedGeo = Array.isArray(data.geoRestrictedChannels)
+            ? assignChannelNumbers(
+                data.geoRestrictedChannels as Channel[],
+                CHANNEL_NUMBER_RANGES.geo,
+              )
+            : [];
           setDynamicFeeds((prev) => ({
             ...prev,
             [activeFeedKey]: {
-              channels: data.channels as Channel[],
-              geoRestrictedChannels: Array.isArray(data.geoRestrictedChannels)
-                ? (data.geoRestrictedChannels as Channel[])
-                : [],
+              channels: numberedGlobal,
+              geoRestrictedChannels: numberedGeo,
             },
           }));
           if (feedRetryToken !== 0) {
@@ -342,8 +414,17 @@ export default function App() {
     [favoriteIdsList],
   );
 
-  // Full channel index across Featured, fetched dynamic global + geo-restricted feeds, M3U, and active in-memory Xtream
-  const allKnownChannels = useMemo(() => {
+  const customAllChannels = useMemo(
+    () =>
+      assignChannelNumbers(
+        [...(xtreamSession?.channels ?? []), ...customM3uChannels],
+        CHANNEL_NUMBER_RANGES.custom,
+      ),
+    [xtreamSession, customM3uChannels],
+  );
+
+  // Full channel index across Featured, dynamic feeds, and custom/Xtream (with 3-digit channel numbers)
+  const numberedKnownChannels = useMemo(() => {
     const map = new Map<string, Channel>();
     for (const ch of BUILTIN_CHANNELS) map.set(ch.id, ch);
     for (const bucket of Object.values(dynamicFeeds)) {
@@ -351,21 +432,67 @@ export default function App() {
       for (const ch of bucket.channels) map.set(ch.id, ch);
       for (const ch of bucket.geoRestrictedChannels) map.set(ch.id, ch);
     }
-    for (const ch of customM3uChannels) map.set(ch.id, ch);
-    for (const ch of xtreamSession?.channels ?? []) map.set(ch.id, ch);
+    for (const ch of customAllChannels) map.set(ch.id, ch);
     return Array.from(map.values());
-  }, [dynamicFeeds, customM3uChannels, xtreamSession]);
+  }, [dynamicFeeds, customAllChannels]);
+
+  // Sync browser Back / Forward buttons cleanly with route state
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handlePopState = () => {
+      const parsed = parseAppRoute(window.location.pathname);
+      setRoute(parsed);
+      if (parsed.page === 'browse') {
+        setNavSection(parsed.section);
+      } else {
+        const found = resolveChannelFromRouteRef(
+          numberedKnownChannels,
+          parsed.channelRef,
+        );
+        if (found) {
+          setActiveChannelId(found.id);
+        }
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [numberedKnownChannels]);
+
+  // Resolve direct deep-link Watch URLs once dynamic feeds finish loading
+  useEffect(() => {
+    if (route.page !== 'watch') return;
+    const resolved = resolveChannelFromRouteRef(
+      numberedKnownChannels,
+      route.channelRef,
+    );
+    if (resolved && resolved.id !== activeChannelId) {
+      setActiveChannelId(resolved.id);
+    }
+  }, [route, numberedKnownChannels, activeChannelId]);
 
   const activeChannel = useMemo(
     () =>
-      allKnownChannels.find((ch) => ch.id === activeChannelId) ??
+      numberedKnownChannels.find((ch) => ch.id === activeChannelId) ??
       BUILTIN_CHANNELS[0],
-    [allKnownChannels, activeChannelId],
+    [numberedKnownChannels, activeChannelId],
   );
 
-  // Fetch short EPG via POST /api/xtream/epg when an active in-memory Xtream channel is tuned
+  // Keep page document title synced to active view / channel
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    if (route.page === 'watch') {
+      document.title = `CH ${formatChannelNumber(activeChannel.channelNumber)} · ${activeChannel.name} — Third Tail`;
+    } else if (navSection === 'favorites') {
+      document.title = 'Favorites — Third Tail';
+    } else {
+      document.title = 'Third Tail — Minimalist Hybrid IPTV & Live TV';
+    }
+  }, [route.page, activeChannel, navSection]);
+
+  // Fetch short EPG via POST /api/xtream/epg when an active in-memory Xtream channel is tuned on Watch Page
   useEffect(() => {
     if (
+      route.page !== 'watch' ||
       activeChannel.ephemeralSource !== 'xtream' ||
       !activeChannel.xtreamStreamId ||
       !xtreamSession
@@ -412,7 +539,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [activeChannel, xtreamSession, xtreamEpgCache]);
+  }, [route.page, activeChannel, xtreamSession, xtreamEpgCache]);
 
   const activeEpgEntry = useMemo(() => {
     if (
@@ -433,20 +560,15 @@ export default function App() {
     [],
   );
 
-  const customAllChannels = useMemo(
-    () => [...(xtreamSession?.channels ?? []), ...customM3uChannels],
-    [xtreamSession, customM3uChannels],
-  );
-
   const recentlyWatchedChannels = useMemo(() => {
-    const byId = new Map(allKnownChannels.map((ch) => [ch.id, ch]));
+    const byId = new Map(numberedKnownChannels.map((ch) => [ch.id, ch]));
     const resolved: Channel[] = [];
     for (const id of recentChannelIds) {
       const found = byId.get(id);
       if (found) resolved.push(found);
     }
     return resolved;
-  }, [allKnownChannels, recentChannelIds]);
+  }, [numberedKnownChannels, recentChannelIds]);
 
   const categoryCounts = useMemo(() => {
     const counts: Partial<Record<DirectoryCategory, number>> = {
@@ -490,78 +612,121 @@ export default function App() {
     );
   }, [vpnMode, vpnCategory, selectedCategory, dynamicFeeds]);
 
-  const visibleChannels = useMemo(() => {
+  // Browse directory scope before language/search filtering
+  const currentDirectoryScopeChannels = useMemo(() => {
     if (navSection === 'favorites') {
-      return filterChannels({
-        channels: allKnownChannels,
-        view: 'favorites',
-        category: selectedCategory,
-        query: searchQuery,
-        favoriteIds,
-      });
+      return numberedKnownChannels.filter((ch) => favoriteIds.has(ch.id));
     }
-
     if (vpnMode) {
-      const countryFiltered =
-        selectedVpnCountry === 'ALL'
-          ? activeVpnGeoList
-          : activeVpnGeoList.filter(
-              (ch) => ch.countryName === selectedVpnCountry,
-            );
-      return filterChannels({
-        channels: countryFiltered,
-        view: 'discover',
-        category: selectedCategory,
-        query: searchQuery,
-        favoriteIds,
-        preScopedCategory: true,
-      });
+      return selectedVpnCountry === 'ALL'
+        ? activeVpnGeoList
+        : activeVpnGeoList.filter((ch) => ch.countryName === selectedVpnCountry);
     }
-
     if (selectedCategory === 'Featured') {
-      return filterChannels({
-        channels: BUILTIN_CHANNELS,
-        view: 'discover',
-        category: 'Featured',
-        query: searchQuery,
-        favoriteIds,
-        preScopedCategory: true,
-      });
+      return BUILTIN_CHANNELS;
     }
-
     if (selectedCategory === 'Custom') {
-      return filterChannels({
-        channels: customAllChannels,
-        view: 'discover',
-        category: 'Custom',
-        query: searchQuery,
-        favoriteIds,
-        preScopedCategory: true,
-      });
+      return customAllChannels;
     }
-
     const feedKey = categoryToFeedKey(selectedCategory);
-    const liveFeed = feedKey ? dynamicFeeds[feedKey]?.channels ?? [] : [];
-    return filterChannels({
-      channels: liveFeed,
-      view: 'discover',
-      category: selectedCategory,
-      query: searchQuery,
-      favoriteIds,
-      preScopedCategory: true,
-    });
+    return feedKey ? dynamicFeeds[feedKey]?.channels ?? [] : [];
   }, [
     navSection,
+    numberedKnownChannels,
+    favoriteIds,
     vpnMode,
-    activeVpnGeoList,
     selectedVpnCountry,
+    activeVpnGeoList,
     selectedCategory,
-    allKnownChannels,
     customAllChannels,
     dynamicFeeds,
-    searchQuery,
-    favoriteIds,
   ]);
+
+  const languageBuckets = useMemo(
+    () => buildLanguageBuckets(currentDirectoryScopeChannels),
+    [currentDirectoryScopeChannels],
+  );
+
+  const visibleChannels = useMemo(
+    () =>
+      filterChannels({
+        channels: currentDirectoryScopeChannels,
+        view: navSection,
+        category: selectedCategory,
+        query: searchQuery,
+        favoriteIds,
+        language: selectedLanguage,
+        sortBy,
+        preScopedCategory: true,
+      }),
+    [
+      currentDirectoryScopeChannels,
+      navSection,
+      selectedCategory,
+      searchQuery,
+      favoriteIds,
+      selectedLanguage,
+      sortBy,
+    ],
+  );
+
+  // Watch Page Sidebar channel scope (supports Featured, Favorites, all categories, Custom, Geo-Restricted)
+  const sidebarScopeChannels = useMemo(() => {
+    if (sidebarScope === 'Favorites') {
+      return numberedKnownChannels.filter((ch) => favoriteIds.has(ch.id));
+    }
+    if (sidebarScope === 'Featured') {
+      return BUILTIN_CHANNELS;
+    }
+    if (sidebarScope === 'Custom') {
+      return customAllChannels;
+    }
+    if (sidebarScope === 'Geo-Restricted') {
+      return activeVpnGeoList;
+    }
+    const feedKey = categoryToFeedKey(sidebarScope);
+    return feedKey ? dynamicFeeds[feedKey]?.channels ?? [] : [];
+  }, [
+    sidebarScope,
+    numberedKnownChannels,
+    favoriteIds,
+    customAllChannels,
+    activeVpnGeoList,
+    dynamicFeeds,
+  ]);
+
+  const sidebarLanguageBuckets = useMemo(
+    () => buildLanguageBuckets(sidebarScopeChannels),
+    [sidebarScopeChannels],
+  );
+
+  const sidebarCountryBuckets = useMemo(
+    () => buildCountryBuckets(sidebarScopeChannels),
+    [sidebarScopeChannels],
+  );
+
+  const sidebarVisibleChannels = useMemo(
+    () =>
+      filterChannels({
+        channels: sidebarScopeChannels,
+        view: sidebarScope === 'Favorites' ? 'favorites' : 'discover',
+        category: 'Featured',
+        query: sidebarSearch,
+        favoriteIds,
+        language: sidebarLanguage,
+        country: sidebarCountry,
+        sortBy: 'number',
+        preScopedCategory: true,
+      }),
+    [
+      sidebarScopeChannels,
+      sidebarScope,
+      sidebarSearch,
+      favoriteIds,
+      sidebarLanguage,
+      sidebarCountry,
+    ],
+  );
 
   const handleToggleFavorite = (channelId: string) => {
     setFavoriteIdsList((prev) =>
@@ -571,23 +736,77 @@ export default function App() {
     );
   };
 
+  /**
+   * Opens a channel seamlessly on its dedicated TV-screen Watch Page (`/watch/:channelNumber`).
+   */
   const handleSelectChannel = useCallback((channel: Channel) => {
     setActiveChannelId(channel.id);
     if (channel.ephemeralSource !== 'xtream') {
       setRecentChannelIds((prev) => recordRecentlyWatched(prev, channel.id));
     }
-    if (typeof window !== 'undefined' && window.scrollY > 240) {
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+
+    const watchPath = buildWatchPath(channel);
+    const channelRef = watchPath.replace(/^\/watch\//i, '');
+    setRoute({ page: 'watch', channelRef });
+
+    if (typeof window !== 'undefined') {
+      if (window.location.pathname !== watchPath) {
+        window.history.pushState(
+          { page: 'watch', channelId: channel.id },
+          '',
+          watchPath,
+        );
+      }
+      window.scrollTo({ top: 0, behavior: 'auto' });
     }
   }, []);
 
+  /**
+   * Navigates cleanly to the Browse / Guide home page (`/` or `/favorites`).
+   */
+  const handleNavigateBrowse = useCallback((section: NavSection) => {
+    setNavSection(section);
+    setSearchQuery('');
+    setRoute({ page: 'browse', section });
+    const nextPath = section === 'favorites' ? '/favorites' : '/';
+    if (typeof window !== 'undefined') {
+      if (window.location.pathname !== nextPath) {
+        window.history.pushState({ page: 'browse', section }, '', nextPath);
+      }
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+  }, []);
+
+  const navigationPool = useMemo(() => {
+    if (sidebarVisibleChannels.length > 0) return sidebarVisibleChannels;
+    if (visibleChannels.length > 0) return visibleChannels;
+    return BUILTIN_CHANNELS;
+  }, [sidebarVisibleChannels, visibleChannels]);
+
+  const handlePrevChannel = useCallback(() => {
+    const prev = getAdjacentChannel(navigationPool, activeChannel.id, 'prev');
+    if (prev) handleSelectChannel(prev);
+  }, [navigationPool, activeChannel.id, handleSelectChannel]);
+
   const handleNextChannel = useCallback(() => {
-    const pool = visibleChannels.length > 0 ? visibleChannels : BUILTIN_CHANNELS;
-    if (pool.length === 0) return;
-    const idx = pool.findIndex((c) => c.id === activeChannel.id);
-    const next = pool[(idx + 1) % pool.length];
+    const next = getAdjacentChannel(navigationPool, activeChannel.id, 'next');
     if (next) handleSelectChannel(next);
-  }, [visibleChannels, activeChannel.id, handleSelectChannel]);
+  }, [navigationPool, activeChannel.id, handleSelectChannel]);
+
+  const handleTuneChannelNumber = useCallback(
+    (digits: string) => {
+      const found = findChannelByNumber(numberedKnownChannels, digits);
+      if (!found) {
+        return {
+          ok: false as const,
+          error: `Channel ${formatChannelNumber(Number.parseInt(digits, 10))} not found`,
+        };
+      }
+      handleSelectChannel(found);
+      return { ok: true as const, channel: found };
+    },
+    [numberedKnownChannels, handleSelectChannel],
+  );
 
   const handleM3uImportSuccess = (
     newPlaylist: SavedPlaylist,
@@ -601,16 +820,22 @@ export default function App() {
     });
     setCustomM3uChannels(merged.channels);
     setSavedM3uPlaylists(merged.playlists);
-    setNavSection('discover');
     setVpnMode(false);
     setSelectedCategory('Custom');
+    setSidebarScope('Custom');
+    if (route.page === 'browse') {
+      setNavSection('discover');
+    }
   };
 
   const handleXtreamConnected = (session: XtreamMemorySession) => {
     setXtreamSession(session);
-    setNavSection('discover');
     setVpnMode(false);
     setSelectedCategory('Custom');
+    setSidebarScope('Custom');
+    if (route.page === 'browse') {
+      setNavSection('discover');
+    }
   };
 
   const handleDisconnectXtream = () => {
@@ -633,140 +858,193 @@ export default function App() {
   };
 
   return (
-    <div id="top" className="relative isolate min-h-screen text-[#1F1D2B]">
+    <div id="top" className="relative isolate min-h-screen bg-[#0B0B0F] text-[#F4F4F5]">
       <MilkyBackdrop />
 
-      <TopNav
-        activeSection={navSection}
-        favoriteCount={favoriteIdsList.length}
-        onSelectSection={(section) => {
-          setNavSection(section);
-          setSearchQuery('');
-        }}
-        onOpenImporter={() => setImporterOpen(true)}
-      />
-
-      <main className="relative z-10">
-        <HybridPlayer
+      {route.page === 'watch' ? (
+        <WatchPage
           channel={activeChannel}
+          allChannels={numberedKnownChannels}
+          sidebarChannels={sidebarVisibleChannels}
+          sidebarScope={sidebarScope}
+          sidebarLanguage={sidebarLanguage}
+          sidebarCountry={sidebarCountry}
+          sidebarSearch={sidebarSearch}
+          sidebarLanguageBuckets={sidebarLanguageBuckets}
+          sidebarCountryBuckets={sidebarCountryBuckets}
+          sidebarLoading={Boolean(activeFeedKey && loadingFeedKey === activeFeedKey)}
+          sidebarError={activeFeedKey ? feedError : null}
           proxyBaseUrl={proxyBaseUrl}
           relayKind={relayKind}
           isFavorite={favoriteIds.has(activeChannel.id)}
-          hasNextChannel={visibleChannels.length > 1 || BUILTIN_CHANNELS.length > 1}
-          shortcutsDisabled={importerOpen}
-          onToggleFavorite={handleToggleFavorite}
-          onNextChannel={handleNextChannel}
-        />
-
-        <NowPlayingBar
-          epgEntry={activeEpgEntry}
-          isLoading={isLoadingXtreamEpg}
-        />
-
-        {/* Active in-memory Xtream session inline disconnect bar when connected */}
-        {xtreamSession && (
-          <div className="mx-auto mt-4 max-w-6xl px-4 sm:px-6 lg:px-8">
-            <div className="mx-auto flex max-w-[900px] items-center justify-between gap-3 border border-[#7C69EF]/25 bg-white/65 px-4 py-2.5 text-xs backdrop-blur-md">
-              <span className="truncate text-[#1F1D2B]">
-                In-memory Xtream session active ·{' '}
-                <span className="font-mono text-[#6E6B7B]">
-                  {xtreamSession.playlist.sourceLabel}
-                </span>
-              </span>
-              <button
-                type="button"
-                onClick={handleDisconnectXtream}
-                className="inline-flex shrink-0 items-center gap-1.5 font-medium text-[#7C69EF] transition-colors hover:text-rose-600"
-              >
-                <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Disconnect Xtream Session</span>
-              </button>
-            </div>
-          </div>
-        )}
-
-        <RecentlyWatchedStrip
-          channels={recentlyWatchedChannels}
-          activeChannelId={activeChannel.id}
-          onSelectChannel={handleSelectChannel}
-          onClearRecent={() => setRecentChannelIds([])}
-        />
-
-        {navSection === 'discover' && (
-          <FeaturedStrip
-            channels={featuredChannels}
-            activeChannelId={activeChannel.id}
-            onSelectChannel={handleSelectChannel}
-          />
-        )}
-
-        <ChannelDirectory
-          view={navSection}
-          channels={visibleChannels}
-          activeChannelId={activeChannel.id}
-          selectedCategory={selectedCategory}
-          categoryCounts={categoryCounts}
-          vpnMode={vpnMode}
-          vpnCategory={vpnCategory}
-          vpnTabCount={vpnTabCount}
-          vpnCountryBuckets={vpnCountryBuckets}
-          vpnTotalInCategory={activeVpnGeoList.length}
-          selectedVpnCountry={selectedVpnCountry}
-          detectedRegion={detectedRegion}
-          epgPrograms={epgPrograms}
-          isLoadingCategory={Boolean(activeFeedKey && loadingFeedKey === activeFeedKey)}
-          categoryError={activeFeedKey ? feedError : null}
-          searchQuery={searchQuery}
           favoriteIds={favoriteIds}
-          onSelectCategory={(cat) => {
-            setVpnMode(false);
-            setSelectedCategory(cat);
-            const maybeKey = categoryToFeedKey(cat);
-            if (maybeKey) {
-              setVpnCategory(maybeKey);
-              setSelectedVpnCountry('ALL');
-            }
-            setFeedRetryToken(0);
-          }}
-          onEnterVpnMode={() => {
-            const currentKey = categoryToFeedKey(selectedCategory);
-            if (currentKey) {
-              setVpnCategory(currentKey);
-            }
-            setSelectedVpnCountry('ALL');
-            setVpnMode(true);
-            setFeedRetryToken(0);
-          }}
-          onSelectVpnCategory={(key) => {
-            setVpnCategory(key);
-            setSelectedVpnCountry('ALL');
-            setFeedRetryToken(0);
-          }}
-          onSelectVpnCountry={setSelectedVpnCountry}
-          onRefreshRegion={() => void detectVpnRegion()}
-          onRetryCategory={() => setFeedRetryToken((n) => n + 1)}
-          onSearchChange={setSearchQuery}
+          epgEntry={activeEpgEntry}
+          epgPrograms={epgPrograms}
+          isLoadingXtreamEpg={isLoadingXtreamEpg}
+          xtreamSession={xtreamSession}
+          hasPrevChannel={navigationPool.length > 1 || BUILTIN_CHANNELS.length > 1}
+          hasNextChannel={navigationPool.length > 1 || BUILTIN_CHANNELS.length > 1}
+          shortcutsDisabled={importerOpen}
+          onBackToGuide={() => handleNavigateBrowse(navSection)}
           onSelectChannel={handleSelectChannel}
+          onPrevChannel={handlePrevChannel}
+          onNextChannel={handleNextChannel}
+          onTuneChannelNumber={handleTuneChannelNumber}
           onToggleFavorite={handleToggleFavorite}
+          onSourceModeChange={setActivePlayerMode}
+          onSelectSidebarScope={(scope) => {
+            setSidebarScope(scope);
+            setSidebarLanguage('ALL');
+            setSidebarCountry('ALL');
+            setSidebarSearch('');
+            setFeedRetryToken(0);
+          }}
+          onSelectSidebarLanguage={setSidebarLanguage}
+          onSelectSidebarCountry={setSidebarCountry}
+          onSidebarSearchChange={setSidebarSearch}
+          onRetrySidebarFeed={() => setFeedRetryToken((n) => n + 1)}
           onOpenImporter={() => setImporterOpen(true)}
-          onSwitchToDiscover={() => setNavSection('discover')}
+          onDisconnectXtream={handleDisconnectXtream}
         />
-      </main>
+      ) : (
+        <>
+          <TopNav
+            activeSection={navSection}
+            favoriteCount={favoriteIdsList.length}
+            allChannels={numberedKnownChannels}
+            onSelectSection={handleNavigateBrowse}
+            onSelectChannel={handleSelectChannel}
+            onOpenImporter={() => setImporterOpen(true)}
+          />
 
-      <footer className="relative z-10 border-t border-purple-900/10 py-8">
-        <div className="mx-auto flex max-w-6xl flex-col items-start justify-between gap-2 px-4 text-xs text-[#6E6B7B] sm:flex-row sm:items-center sm:px-6 lg:px-8">
-          <span className="font-display tracking-[0.22em] text-[#1F1D2B]/70">
-            THIRD TAIL
-          </span>
-          <span>
-            {relayKind === 'cloudflare-worker'
-              ? '3-stage HLS engine · Cloudflare Worker CORS relay active'
-              : relayKind === 'built-in-server'
-                ? '3-stage HLS engine · Built-in CORS relay active · Cloudflare Worker ready'
-                : '3-stage HLS engine · External Cloudflare relay ready'}
-          </span>
-        </div>
-      </footer>
+          <main data-testid="browse-page" className="relative z-10">
+            {navSection === 'discover' && (
+              <FeaturedHero
+                channels={featuredChannels}
+                activeChannelId=""
+                favoriteIds={favoriteIds}
+                onSelectChannel={handleSelectChannel}
+                onToggleFavorite={handleToggleFavorite}
+              />
+            )}
+
+            {/* Active in-memory Xtream session inline disconnect bar when connected */}
+            {xtreamSession && (
+              <div className="mx-auto mt-6 max-w-7xl px-4 sm:px-6 lg:px-10">
+                <div className="flex items-center justify-between gap-3 rounded-md border border-[#D51D45]/35 bg-[#17171E] px-4 py-2.5 text-xs">
+                  <span className="truncate text-[#F4F4F5]">
+                    In-memory Xtream session active ·{' '}
+                    <span className="font-mono text-[#A1A1AA]">
+                      {xtreamSession.playlist.sourceLabel}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleDisconnectXtream}
+                    className="inline-flex shrink-0 items-center gap-1.5 font-medium text-[#D51D45] transition-colors hover:text-[#F02D58]"
+                  >
+                    <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Disconnect Xtream Session</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <RecentlyWatchedStrip
+              channels={recentlyWatchedChannels}
+              activeChannelId=""
+              onSelectChannel={handleSelectChannel}
+              onClearRecent={() => setRecentChannelIds([])}
+            />
+
+            {navSection === 'discover' && (
+              <FeaturedStrip
+                channels={featuredChannels}
+                activeChannelId=""
+                onSelectChannel={handleSelectChannel}
+              />
+            )}
+
+            <ChannelDirectory
+              view={navSection}
+              channels={visibleChannels}
+              activeChannelId=""
+              activePlayerMode={activePlayerMode}
+              activeRelayKind={relayKind}
+              activeChannelFallback={activeChannel.fallback}
+              selectedCategory={selectedCategory}
+              categoryCounts={categoryCounts}
+              languageBuckets={languageBuckets}
+              selectedLanguage={selectedLanguage}
+              sortBy={sortBy}
+              vpnMode={vpnMode}
+              vpnCategory={vpnCategory}
+              vpnTabCount={vpnTabCount}
+              vpnCountryBuckets={vpnCountryBuckets}
+              vpnTotalInCategory={activeVpnGeoList.length}
+              selectedVpnCountry={selectedVpnCountry}
+              detectedRegion={detectedRegion}
+              epgPrograms={epgPrograms}
+              isLoadingCategory={Boolean(activeFeedKey && loadingFeedKey === activeFeedKey)}
+              categoryError={activeFeedKey ? feedError : null}
+              searchQuery={searchQuery}
+              favoriteIds={favoriteIds}
+              onSelectCategory={(cat) => {
+                setVpnMode(false);
+                setSelectedCategory(cat);
+                setSelectedLanguage('ALL');
+                const maybeKey = categoryToFeedKey(cat);
+                if (maybeKey) {
+                  setVpnCategory(maybeKey);
+                  setSelectedVpnCountry('ALL');
+                }
+                setFeedRetryToken(0);
+              }}
+              onSelectLanguage={setSelectedLanguage}
+              onSortChange={setSortBy}
+              onEnterVpnMode={() => {
+                const currentKey = categoryToFeedKey(selectedCategory);
+                if (currentKey) {
+                  setVpnCategory(currentKey);
+                }
+                setSelectedVpnCountry('ALL');
+                setSelectedLanguage('ALL');
+                setVpnMode(true);
+                setFeedRetryToken(0);
+              }}
+              onSelectVpnCategory={(key) => {
+                setVpnCategory(key);
+                setSelectedVpnCountry('ALL');
+                setSelectedLanguage('ALL');
+                setFeedRetryToken(0);
+              }}
+              onSelectVpnCountry={setSelectedVpnCountry}
+              onRefreshRegion={() => void detectVpnRegion()}
+              onRetryCategory={() => setFeedRetryToken((n) => n + 1)}
+              onSearchChange={setSearchQuery}
+              onSelectChannel={handleSelectChannel}
+              onToggleFavorite={handleToggleFavorite}
+              onOpenImporter={() => setImporterOpen(true)}
+              onSwitchToDiscover={() => handleNavigateBrowse('discover')}
+            />
+          </main>
+
+          <footer className="relative z-10 border-t border-[#292930] bg-[#0B0B0F] py-8">
+            <div className="mx-auto flex max-w-7xl flex-col items-start justify-between gap-2 px-4 text-xs text-[#71717A] sm:flex-row sm:items-center sm:px-6 lg:px-10">
+              <span className="font-display font-bold tracking-[0.2em] text-[#F4F4F5]/85">
+                THIRD TAIL
+              </span>
+              <span>
+                {relayKind === 'cloudflare-worker'
+                  ? '3-stage HLS engine · Cloudflare Worker CORS relay active'
+                  : relayKind === 'built-in-server'
+                    ? '3-stage HLS engine · Built-in CORS relay active · Cloudflare Worker ready'
+                    : '3-stage HLS engine · External Cloudflare relay ready'}
+              </span>
+            </div>
+          </footer>
+        </>
+      )}
 
       <PlaylistImporter
         isOpen={importerOpen}

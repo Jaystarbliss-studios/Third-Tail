@@ -2,14 +2,20 @@ import { useEffect, useRef, useState, useCallback } from 'react';
 import Hls from 'hls.js';
 import {
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   ExternalLink,
+  FastForward,
+  Hash,
   Maximize,
   Minimize,
+  PanelRightOpen,
   Pause,
   PictureInPicture2,
   Play,
   RefreshCw,
+  Search,
+  SkipBack,
   SkipForward,
   SlidersHorizontal,
   Sparkles,
@@ -17,6 +23,7 @@ import {
   Subtitles,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import type {
   Channel,
@@ -52,6 +59,12 @@ import {
 } from '../lib/proxyConfig';
 import { sanitizeMediaUrl } from '../lib/urlSecurity';
 import { findEnglishSubtitleTrackIndex } from '../lib/audioResampler';
+import {
+  computeLiveEdgeLagSeconds,
+  formatChannelNumber,
+  resolveChannelLanguage,
+  searchGlobalChannels,
+} from '../lib/channelGuide';
 import { useLiveTranslate } from '../hooks/useLiveTranslate';
 
 const FAILURE_CATEGORY_HEADINGS: Record<FailureCategory, string> = {
@@ -91,28 +104,49 @@ interface NativeSubtitleTrack {
 }
 
 interface HybridPlayerProps {
+  variant?: 'default' | 'watch';
   channel: Channel;
+  allChannels?: Channel[];
   proxyBaseUrl: string | null;
   relayKind: ProxyRelayKind;
   isFavorite: boolean;
+  hasPrevChannel?: boolean;
   hasNextChannel?: boolean;
+  sidebarOpen?: boolean;
   shortcutsDisabled?: boolean;
+  onToggleSidebar?: () => void;
   onToggleFavorite: (channelId: string) => void;
+  onPrevChannel?: () => void;
   onNextChannel?: () => void;
+  onSelectChannel?: (channel: Channel) => void;
+  onTuneChannelNumber?: (
+    digits: string,
+  ) => { ok: true; channel: Channel } | { ok: false; error: string };
+  onSourceModeChange?: (mode: PlayerSourceMode) => void;
 }
 
 type PlaybackPhase = 'loading' | 'playing' | 'paused' | 'fallback' | 'error';
 
 export function HybridPlayer({
+  variant = 'default',
   channel,
+  allChannels = [],
   proxyBaseUrl,
   relayKind,
   isFavorite,
+  hasPrevChannel = false,
   hasNextChannel = false,
+  sidebarOpen = false,
   shortcutsDisabled = false,
+  onToggleSidebar,
   onToggleFavorite,
+  onPrevChannel,
   onNextChannel,
+  onSelectChannel,
+  onTuneChannelNumber,
+  onSourceModeChange,
 }: HybridPlayerProps) {
+  const isWatchMode = variant === 'watch';
   const hasHls = Boolean(channel.streamUrl);
   const hasFallback = Boolean(channel.fallback);
   const canUseProxy = Boolean(hasHls && proxyBaseUrl);
@@ -150,6 +184,20 @@ export function HybridPlayer({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [pipSupported, setPipSupported] = useState(false);
   const [retryToken, setRetryToken] = useState(0);
+
+  // Live-edge catch-up state (detects when viewer paused or drifted behind live broadcast)
+  const [isBehindLive, setIsBehindLive] = useState(false);
+  const [behindLiveSeconds, setBehindLiveSeconds] = useState(0);
+  const pausedAtRef = useRef<number | null>(null);
+  const accumulatedPauseSecRef = useRef<number>(0);
+
+  // 3-digit direct channel tuner + TV remote keypad OSD + quick global search
+  const [dialInput, setDialInput] = useState('');
+  const [dialFeedback, setDialFeedback] = useState<string | null>(null);
+  const [osdDigits, setOsdDigits] = useState('');
+  const osdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [quickSearch, setQuickSearch] = useState('');
+  const [quickSearchOpen, setQuickSearchOpen] = useState(false);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -196,6 +244,10 @@ export function HybridPlayer({
     setDiagnosticMsg(null);
     setFailureDiagnostic(null);
     setIsBuffering(false);
+    setIsBehindLive(false);
+    setBehindLiveSeconds(0);
+    pausedAtRef.current = null;
+    accumulatedPauseSecRef.current = 0;
 
     if (channel.streamUrl) {
       if (
@@ -251,6 +303,10 @@ export function HybridPlayer({
   }, []);
 
   const isHlsStage = sourceMode === 'direct' || sourceMode === 'proxied';
+
+  useEffect(() => {
+    onSourceModeChange?.(sourceMode);
+  }, [sourceMode, onSourceModeChange]);
 
   const handleAutoSwitchToProxyForAudio = useCallback(() => {
     if (!proxyBaseUrl || !channel.streamUrl) return;
@@ -458,6 +514,9 @@ export function HybridPlayer({
         attemptState.started
       ) {
         clearStallTimer();
+        if (pausedAtRef.current === null) {
+          pausedAtRef.current = Date.now();
+        }
         setPhase('paused');
       }
     };
@@ -649,12 +708,109 @@ export function HybridPlayer({
     video.muted = isMuted;
   }, [volume, isMuted]);
 
+  // Monitor live-edge lag whenever playing or paused so the "Back to Live" button appears accurately
+  useEffect(() => {
+    if (!isHlsStage || (phase !== 'playing' && phase !== 'paused')) {
+      setIsBehindLive(false);
+      setBehindLiveSeconds(0);
+      return;
+    }
+
+    const evaluateLag = () => {
+      const video = videoRef.current;
+      if (!video) return;
+
+      let seekableEnd: number | null = null;
+      try {
+        if (video.seekable && video.seekable.length > 0) {
+          seekableEnd = video.seekable.end(video.seekable.length - 1);
+        }
+      } catch {
+        seekableEnd = null;
+      }
+
+      const activePauseSec =
+        phase === 'paused' && pausedAtRef.current !== null
+          ? (Date.now() - pausedAtRef.current) / 1000
+          : 0;
+
+      const { lagSeconds, isBehindLive: behind } = computeLiveEdgeLagSeconds({
+        liveSyncPosition: hlsRef.current?.liveSyncPosition ?? null,
+        seekableEnd,
+        currentTime: video.currentTime,
+        pausedSeconds: accumulatedPauseSecRef.current + activePauseSec,
+      });
+
+      setBehindLiveSeconds(lagSeconds);
+      setIsBehindLive(behind);
+    };
+
+    evaluateLag();
+    const timer = window.setInterval(evaluateLag, 1000);
+    return () => window.clearInterval(timer);
+  }, [isHlsStage, phase]);
+
+  // Jump straight back to the live broadcast edge and resume playback
+  const handleJumpToLive = useCallback(() => {
+    const video = videoRef.current;
+    if (!video || !isHlsStage) return;
+
+    const hls = hlsRef.current;
+    let targetTime: number | null = null;
+
+    if (
+      hls &&
+      typeof hls.liveSyncPosition === 'number' &&
+      Number.isFinite(hls.liveSyncPosition) &&
+      hls.liveSyncPosition > 0
+    ) {
+      targetTime = hls.liveSyncPosition;
+    } else if (video.seekable && video.seekable.length > 0) {
+      const end = video.seekable.end(video.seekable.length - 1);
+      if (Number.isFinite(end) && end > 0) {
+        targetTime = Math.max(0, end - 0.5);
+      }
+    }
+
+    const pauseGap =
+      accumulatedPauseSecRef.current +
+      (pausedAtRef.current !== null
+        ? (Date.now() - pausedAtRef.current) / 1000
+        : 0);
+
+    pausedAtRef.current = null;
+    accumulatedPauseSecRef.current = 0;
+    setIsBehindLive(false);
+    setBehindLiveSeconds(0);
+
+    try {
+      if (hls && pauseGap > 20) {
+        hls.startLoad(-1);
+      }
+      if (targetTime !== null) {
+        video.currentTime = targetTime;
+      }
+    } catch {
+      // Ignore seek boundary errors and fall back to fresh live play
+    }
+
+    video.play().catch(() => {});
+  }, [isHlsStage]);
+
   const handleTogglePlay = useCallback(() => {
     const video = videoRef.current;
     if (!video || !isHlsStage) return;
     if (video.paused) {
+      if (pausedAtRef.current !== null) {
+        accumulatedPauseSecRef.current +=
+          (Date.now() - pausedAtRef.current) / 1000;
+        pausedAtRef.current = null;
+      }
       video.play().catch(() => {});
     } else {
+      if (pausedAtRef.current === null) {
+        pausedAtRef.current = Date.now();
+      }
       video.pause();
     }
   }, [isHlsStage]);
@@ -677,7 +833,31 @@ export function HybridPlayer({
     }
   }, []);
 
-  // Keyboard shortcuts: Space (Play/Pause), M (Mute/Unmute), F (Fullscreen)
+  const submitChannelDial = useCallback(
+    (digits: string) => {
+      if (!onTuneChannelNumber) return;
+      const cleaned = digits.replace(/\D/g, '').slice(0, 3);
+      if (!cleaned) return;
+      const result = onTuneChannelNumber(cleaned);
+      if (result.ok) {
+        setDialInput('');
+        setDialFeedback(`Tuned to CH ${formatChannelNumber(result.channel.channelNumber)} · ${result.channel.name}`);
+      } else {
+        setDialFeedback(result.error);
+      }
+    },
+    [onTuneChannelNumber],
+  );
+
+  // Auto-clear dial status feedback after 3.5 seconds
+  useEffect(() => {
+    if (!dialFeedback) return;
+    const t = window.setTimeout(() => setDialFeedback(null), 3500);
+    return () => window.clearTimeout(t);
+  }, [dialFeedback]);
+
+  // Keyboard shortcuts: Space (Play/Pause), M (Mute), F (Fullscreen), L (Back to Live),
+  // P / [ (Prev Channel), N / ] (Next Channel), and 0-9 TV remote 3-digit channel dial
   useEffect(() => {
     if (shortcutsDisabled) return;
 
@@ -693,6 +873,40 @@ export function HybridPlayer({
         return;
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      // Direct 0-9 TV remote channel number entry
+      if (/^[0-9]$/.test(e.key) && onTuneChannelNumber) {
+        e.preventDefault();
+        setOsdDigits((prev) => {
+          const next = (prev + e.key).slice(0, 3);
+          if (osdTimerRef.current) {
+            clearTimeout(osdTimerRef.current);
+          }
+          if (next.length === 3) {
+            osdTimerRef.current = setTimeout(() => {
+              submitChannelDial(next);
+              setOsdDigits('');
+            }, 220);
+          } else {
+            osdTimerRef.current = setTimeout(() => {
+              if (next.length > 0) {
+                submitChannelDial(next);
+              }
+              setOsdDigits('');
+            }, 1500);
+          }
+          return next;
+        });
+        return;
+      }
+
+      if (e.key === 'Enter' && osdDigits) {
+        e.preventDefault();
+        if (osdTimerRef.current) clearTimeout(osdTimerRef.current);
+        submitChannelDial(osdDigits);
+        setOsdDigits('');
+        return;
+      }
 
       const key = e.key.toLowerCase();
       if (key === ' ' && isHlsStage) {
@@ -711,6 +925,15 @@ export function HybridPlayer({
       } else if (key === 'f') {
         e.preventDefault();
         void handleToggleFullscreen();
+      } else if (key === 'l' && isHlsStage && isBehindLive) {
+        e.preventDefault();
+        handleJumpToLive();
+      } else if ((key === 'p' || e.key === '[') && hasPrevChannel && onPrevChannel) {
+        e.preventDefault();
+        onPrevChannel();
+      } else if ((key === 'n' || e.key === ']') && hasNextChannel && onNextChannel) {
+        e.preventDefault();
+        onNextChannel();
       }
     };
 
@@ -719,9 +942,18 @@ export function HybridPlayer({
   }, [
     shortcutsDisabled,
     isHlsStage,
+    isBehindLive,
+    hasPrevChannel,
+    hasNextChannel,
+    osdDigits,
+    onPrevChannel,
+    onNextChannel,
+    onTuneChannelNumber,
+    submitChannelDial,
     handleTogglePlay,
     handleToggleMute,
     handleToggleFullscreen,
+    handleJumpToLive,
   ]);
 
   const handleManualSourceSwitch = (nextMode: PlayerSourceMode) => {
@@ -820,22 +1052,50 @@ export function HybridPlayer({
     });
   }
 
+  const activeChannelNumberLabel = formatChannelNumber(channel.channelNumber);
+  const activeChannelLanguage = resolveChannelLanguage(channel);
+  const quickSearchResults = quickSearch.trim()
+    ? searchGlobalChannels(allChannels, quickSearch, 7)
+    : [];
+
   return (
     <section
+      id="live-player"
       aria-label="Live player theater"
-      className="mx-auto w-full max-w-6xl px-4 pt-6 sm:px-6 sm:pt-7 lg:px-8"
+      className={
+        isWatchMode
+          ? 'w-full'
+          : 'mx-auto w-full max-w-7xl scroll-mt-20 px-4 pt-8 sm:px-6 sm:pt-10 lg:px-10'
+      }
     >
-      {/* Unified 16:9 Theater Frame */}
-      <div className="mx-auto w-full max-w-[900px]">
+      {/* Unified Cinematic 16:9 TV Screen Frame */}
+      <div className={isWatchMode ? 'w-full' : 'mx-auto w-full max-w-5xl'}>
         <div
           ref={stageRef}
           tabIndex={0}
-          aria-label={`${channel.name} video player. Shortcuts: Space play or pause, M mute, F fullscreen.`}
+          aria-label={`${channel.name} video player. Shortcuts: Space play or pause, M mute, F fullscreen, P previous channel, N next channel, L back to live, 0-9 tune 3-digit channel.`}
           data-testid="hybrid-player-stage"
           data-source-mode={sourceMode}
           data-player-phase={phase}
-          className="group relative aspect-video w-full overflow-hidden rounded-[2px] border border-purple-900/15 bg-[#151320] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7C69EF]"
+          data-behind-live={isBehindLive ? 'true' : 'false'}
+          className={`group relative aspect-video w-full overflow-hidden rounded-lg border border-[#292930] bg-black focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D51D45] ${
+            isWatchMode ? 'max-h-[calc(100vh-13rem)] shadow-2xl shadow-black/70' : ''
+          }`}
         >
+          {/* TV Remote 3-Digit Keypad OSD Overlay */}
+          {osdDigits && (
+            <div
+              role="status"
+              aria-live="assertive"
+              data-testid="channel-dial-osd"
+              className="pointer-events-none absolute right-4 top-4 z-30 rounded-md border border-[#D51D45]/70 bg-[#0B0B0F]/92 px-4 py-2 font-mono text-lg font-bold tracking-[0.2em] text-[#F4F4F5] shadow-lg"
+            >
+              <span className="mr-2 text-xs font-medium tracking-widest text-[#D51D45]">
+                CH
+              </span>
+              <span>{osdDigits.padEnd(3, '_')}</span>
+            </div>
+          )}
           {sourceMode === 'fallback' && embedUrl ? (
             <iframe
               key={`${channel.id}-yt`}
@@ -850,15 +1110,15 @@ export function HybridPlayer({
             channel.fallback?.type === 'youtube-channel-link' ? (
             <div
               data-testid="channel-link-fallback"
-              className="flex h-full w-full flex-col items-center justify-center bg-gradient-to-br from-[#1B1829] via-[#221D35] to-[#2C2246] px-6 text-center text-white"
+              className="flex h-full w-full flex-col items-center justify-center bg-gradient-to-br from-[#0B0B0F] via-[#13131A] to-[#1B1B23] px-6 text-center text-[#F4F4F5]"
             >
-              <span className="font-mono text-[11px] uppercase tracking-[0.2em] text-[#C4B5FD]">
+              <span className="font-mono text-[11px] uppercase tracking-[0.2em] text-[#D51D45]">
                 Official Channel
               </span>
-              <h2 className="font-display mt-2.5 text-xl font-semibold tracking-tight text-white sm:text-2xl">
+              <h2 className="font-display mt-2.5 text-xl font-bold tracking-tight text-[#F4F4F5] sm:text-2xl">
                 {channel.name}
               </h2>
-              <p className="mt-2 max-w-md text-xs leading-relaxed text-white/70 sm:text-sm">
+              <p className="mt-2 max-w-md text-xs leading-relaxed text-[#A1A1AA] sm:text-sm">
                 This network publishes programming directly on its official YouTube channel rather than an embeddable live stream.
               </p>
               {externalChannelUrl && (
@@ -866,7 +1126,7 @@ export function HybridPlayer({
                   href={externalChannelUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="mt-6 inline-flex h-10 items-center gap-2 rounded-[2px] border border-white/25 bg-white/10 px-5 text-xs font-medium tracking-wide text-white transition-colors duration-200 hover:border-[#C4B5FD] hover:bg-[#7C69EF] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C4B5FD]"
+                  className="mt-6 inline-flex h-10 items-center gap-2 rounded-md bg-[#D51D45] px-5 text-xs font-semibold tracking-wide text-white transition-colors duration-200 hover:bg-[#F02D58] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D51D45]"
                 >
                   <span>
                     {channel.fallback.label || `Open ${channel.name} on YouTube`}
@@ -881,7 +1141,7 @@ export function HybridPlayer({
                 ref={videoRef}
                 crossOrigin="anonymous"
                 playsInline
-                className="h-full w-full bg-[#151320] object-contain"
+                className="h-full w-full bg-black object-contain"
                 onClick={handleTogglePlay}
               />
 
@@ -896,11 +1156,11 @@ export function HybridPlayer({
                     data-testid="ai-caption-overlay"
                     className="pointer-events-none absolute inset-x-4 bottom-16 z-10 flex justify-center sm:bottom-14"
                   >
-                    <div className="max-w-[90%] rounded-[2px] bg-[#1F1D2B]/75 px-4 py-1.5 text-center text-sm leading-snug text-white backdrop-blur-sm">
+                    <div className="max-w-[90%] rounded-md border border-white/10 bg-[#0B0B0F]/85 px-4 py-1.5 text-center text-sm leading-snug text-[#F4F4F5] backdrop-blur-sm">
                       {liveTranslate.captionText ? (
                         <span>{liveTranslate.captionText}</span>
                       ) : (
-                        <span className="font-mono text-xs text-[#C4B5FD]">
+                        <span className="font-mono text-xs text-[#F4F4F5]/85">
                           Loading local Whisper-tiny model · {liveTranslate.modelProgress}%
                         </span>
                       )}
@@ -910,16 +1170,16 @@ export function HybridPlayer({
 
               {/* Loading / Buffering overlay */}
               {(phase === 'loading' || isBuffering) && phase !== 'error' && (
-                <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center bg-[#151320]/75 px-6 text-center text-white backdrop-blur-xs transition-opacity duration-300">
-                  <div className="h-7 w-7 animate-spin rounded-[2px] border border-white/25 border-t-[#C4B5FD]" />
-                  <p className="font-display mt-4 text-sm font-medium tracking-wide text-white/95">
+                <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center bg-[#0B0B0F]/80 px-6 text-center text-[#F4F4F5] backdrop-blur-xs transition-opacity duration-300">
+                  <div className="h-8 w-8 animate-spin rounded-full border-2 border-[#292930] border-t-[#D51D45]" />
+                  <p className="font-display mt-4 text-sm font-semibold tracking-wide text-[#F4F4F5]">
                     {sourceMode === 'proxied'
                       ? `Connecting to ${channel.name} via CORS relay`
                       : phase === 'loading'
                         ? `Connecting to ${channel.name}`
                         : 'Buffering live stream'}
                   </p>
-                  <p className="mt-1 text-xs text-white/60">
+                  <p className="mt-1 text-xs text-[#A1A1AA]">
                     {sourceMode === 'proxied'
                       ? relayKind === 'cloudflare-worker'
                         ? 'Stage 2 · Cloudflare Worker CORS relay'
@@ -935,15 +1195,15 @@ export function HybridPlayer({
               {phase === 'error' && (
                 <div
                   data-testid="player-error-overlay"
-                  className="absolute inset-0 flex flex-col items-center justify-center overflow-y-auto bg-[#151320]/95 px-5 py-5 text-center text-white"
+                  className="absolute inset-0 flex flex-col items-center justify-center overflow-y-auto bg-[#0B0B0F]/96 px-5 py-6 text-center text-[#F4F4F5]"
                 >
-                  <p className="font-display text-base font-medium text-white">
+                  <p className="font-display text-base font-bold text-[#F4F4F5] sm:text-lg">
                     {failureDiagnostic
                       ? FAILURE_CATEGORY_HEADINGS[failureDiagnostic.category]
                       : 'Stream unavailable'}
                   </p>
                   {diagnosticMsg && (
-                    <p className="mt-1.5 max-w-lg text-xs leading-relaxed text-white/75">
+                    <p className="mt-1.5 max-w-lg text-xs leading-relaxed text-[#A1A1AA]">
                       {diagnosticMsg}
                     </p>
                   )}
@@ -951,50 +1211,50 @@ export function HybridPlayer({
                   {failureDiagnostic && (
                     <dl
                       data-testid="stream-diagnostic-details"
-                      className="mt-4 grid w-full max-w-2xl grid-cols-2 gap-x-5 gap-y-2 border border-white/15 bg-white/[0.04] px-4 py-3 text-left font-mono text-[11px] sm:grid-cols-3"
+                      className="mt-4 grid w-full max-w-2xl grid-cols-2 gap-x-5 gap-y-2.5 rounded-lg border border-[#292930] bg-[#17171E] px-4 py-3.5 text-left font-mono text-[11px] sm:grid-cols-3"
                     >
                       <div className="min-w-0">
-                        <dt className="text-[10px] uppercase tracking-wider text-white/45">
+                        <dt className="text-[10px] uppercase tracking-wider text-[#71717A]">
                           Channel
                         </dt>
                         <dd
                           title={failureDiagnostic.channelName}
-                          className="truncate text-white/90"
+                          className="truncate text-[#F4F4F5]"
                         >
                           {failureDiagnostic.channelName}
                         </dd>
                       </div>
                       <div className="min-w-0">
-                        <dt className="text-[10px] uppercase tracking-wider text-white/45">
+                        <dt className="text-[10px] uppercase tracking-wider text-[#71717A]">
                           Mode
                         </dt>
-                        <dd className="text-[#C4B5FD]">
+                        <dd className="text-[#D51D45]">
                           {failureDiagnostic.playerMode === 'proxied'
                             ? 'Proxied HLS'
                             : 'Direct HLS'}
                         </dd>
                       </div>
                       <div className="min-w-0">
-                        <dt className="text-[10px] uppercase tracking-wider text-white/45">
+                        <dt className="text-[10px] uppercase tracking-wider text-[#71717A]">
                           Stage
                         </dt>
-                        <dd className="break-words text-white/85">
+                        <dd className="break-words text-[#F4F4F5]/90">
                           {FAILURE_STAGE_LABELS[failureDiagnostic.failureStage]}
                         </dd>
                       </div>
                       <div className="min-w-0">
-                        <dt className="text-[10px] uppercase tracking-wider text-white/45">
+                        <dt className="text-[10px] uppercase tracking-wider text-[#71717A]">
                           Resource
                         </dt>
-                        <dd className="text-white/85">
+                        <dd className="text-[#F4F4F5]/90">
                           {FAILURE_RESOURCE_LABELS[failureDiagnostic.resource]}
                         </dd>
                       </div>
                       <div className="col-span-2 min-w-0">
-                        <dt className="text-[10px] uppercase tracking-wider text-white/45">
+                        <dt className="text-[10px] uppercase tracking-wider text-[#71717A]">
                           HLS / HTTP
                         </dt>
-                        <dd className="break-words text-white/90">
+                        <dd className="break-words text-[#F4F4F5]">
                           {failureDiagnostic.hlsErrorDetail}
                           {failureDiagnostic.httpStatus
                             ? ` (HTTP ${failureDiagnostic.httpStatus})`
@@ -1008,7 +1268,7 @@ export function HybridPlayer({
                     <button
                       type="button"
                       onClick={handleRetryStream}
-                      className="inline-flex h-10 items-center gap-2 rounded-[2px] border border-white/25 bg-white/10 px-4 text-xs font-medium tracking-wide text-white transition-colors duration-200 hover:border-[#C4B5FD] hover:bg-[#7C69EF] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C4B5FD]"
+                      className="inline-flex h-10 items-center gap-2 rounded-md border border-[#292930] bg-[#17171E] px-4 text-xs font-medium text-[#F4F4F5] transition-colors duration-200 hover:border-[#3F3F4A] hover:bg-[#1B1B23] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D51D45]"
                     >
                       <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>Retry Stream</span>
@@ -1018,7 +1278,7 @@ export function HybridPlayer({
                       <button
                         type="button"
                         onClick={onNextChannel}
-                        className="inline-flex h-10 items-center gap-2 rounded-[2px] bg-[#7C69EF] px-4 text-xs font-medium tracking-wide text-white transition-colors duration-200 hover:bg-[#6B8AFD] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C4B5FD]"
+                        className="inline-flex h-10 items-center gap-2 rounded-md bg-[#D51D45] px-4 text-xs font-semibold text-white transition-colors duration-200 hover:bg-[#F02D58] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D51D45]"
                       >
                         <span>Next Channel</span>
                         <SkipForward className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1028,24 +1288,36 @@ export function HybridPlayer({
                 </div>
               )}
 
-              {/* Minimalist HLS Controls Bar */}
+              {/* Minimalist Cinematic HLS Controls Bar */}
               {phase !== 'error' && (
                 <div
-                  className={`absolute inset-x-0 bottom-0 flex flex-col justify-end bg-gradient-to-t from-[#12101B]/90 via-[#12101B]/45 to-transparent px-4 pb-3.5 pt-10 transition-opacity duration-300 ${
-                    ccMenuOpen || qualityMenuOpen
+                  className={`absolute inset-x-0 bottom-0 flex flex-col justify-end bg-gradient-to-t from-black/92 via-black/50 to-transparent px-4 pb-3.5 pt-12 transition-opacity duration-200 ${
+                    ccMenuOpen || qualityMenuOpen || phase === 'paused' || isBehindLive
                       ? 'opacity-100'
                       : 'opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-3 text-white">
-                    <div className="flex items-center gap-2 sm:gap-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[#F4F4F5] sm:gap-3">
+                    <div className="flex items-center gap-1.5 sm:gap-2.5">
+                      {hasPrevChannel && onPrevChannel && (
+                        <button
+                          type="button"
+                          onClick={onPrevChannel}
+                          aria-label="Previous channel"
+                          title="Previous channel (P)"
+                          className="hidden h-9 w-9 items-center justify-center rounded-md border border-white/15 bg-[#101014]/75 text-[#F4F4F5] backdrop-blur-sm transition-colors duration-200 hover:border-white/35 hover:bg-[#1B1B23] focus-visible:outline-2 focus-visible:outline-[#D51D45] sm:flex"
+                        >
+                          <SkipBack className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                      )}
+
                       <button
                         type="button"
                         onClick={handleTogglePlay}
                         aria-label={
                           phase === 'playing' ? 'Pause stream' : 'Play stream'
                         }
-                        className="flex h-9 w-9 items-center justify-center rounded-[2px] border border-white/15 bg-white/10 text-white backdrop-blur-sm transition-colors duration-200 hover:border-white/40 hover:bg-white/20 focus-visible:outline-2 focus-visible:outline-[#C4B5FD]"
+                        className="flex h-9 w-9 items-center justify-center rounded-md border border-white/15 bg-[#101014]/75 text-[#F4F4F5] backdrop-blur-sm transition-colors duration-200 hover:border-white/35 hover:bg-[#1B1B23] focus-visible:outline-2 focus-visible:outline-[#D51D45]"
                       >
                         {phase === 'playing' ? (
                           <Pause className="h-4 w-4" aria-hidden="true" />
@@ -1054,11 +1326,23 @@ export function HybridPlayer({
                         )}
                       </button>
 
+                      {hasNextChannel && onNextChannel && (
+                        <button
+                          type="button"
+                          onClick={onNextChannel}
+                          aria-label="Next channel"
+                          title="Next channel (N)"
+                          className="hidden h-9 w-9 items-center justify-center rounded-md border border-white/15 bg-[#101014]/75 text-[#F4F4F5] backdrop-blur-sm transition-colors duration-200 hover:border-white/35 hover:bg-[#1B1B23] focus-visible:outline-2 focus-visible:outline-[#D51D45] sm:flex"
+                        >
+                          <SkipForward className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                      )}
+
                       <button
                         type="button"
                         onClick={handleToggleMute}
                         aria-label={isMuted ? 'Unmute stream' : 'Mute stream'}
-                        className="flex h-9 w-9 items-center justify-center rounded-[2px] border border-white/15 bg-white/10 text-white backdrop-blur-sm transition-colors duration-200 hover:border-white/40 hover:bg-white/20 focus-visible:outline-2 focus-visible:outline-[#C4B5FD]"
+                        className="flex h-9 w-9 items-center justify-center rounded-md border border-white/15 bg-[#101014]/75 text-[#F4F4F5] backdrop-blur-sm transition-colors duration-200 hover:border-white/35 hover:bg-[#1B1B23] focus-visible:outline-2 focus-visible:outline-[#D51D45]"
                       >
                         {isMuted || volume === 0 ? (
                           <VolumeX className="h-4 w-4" aria-hidden="true" />
@@ -1067,7 +1351,7 @@ export function HybridPlayer({
                         )}
                       </button>
 
-                      <label className="hidden items-center gap-2 sm:flex">
+                      <label className="hidden items-center gap-2 md:flex">
                         <span className="sr-only">Volume</span>
                         <input
                           type="range"
@@ -1081,9 +1365,28 @@ export function HybridPlayer({
                             if (next > 0 && isMuted) setIsMuted(false);
                           }}
                           aria-label="Volume level"
-                          className="h-1 w-20 cursor-pointer accent-[#C4B5FD]"
+                          className="h-1 w-20 cursor-pointer accent-[#D51D45]"
                         />
                       </label>
+
+                      {/* Dynamic "Back to Live" Catch-Up Button (appears only when behind live) */}
+                      {isBehindLive && (
+                        <button
+                          type="button"
+                          onClick={handleJumpToLive}
+                          data-testid="jump-to-live-button"
+                          title="Jump forward to the live broadcast (L)"
+                          className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-md bg-[#D51D45] px-3 text-xs font-semibold text-white transition-colors duration-200 hover:bg-[#F02D58] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+                        >
+                          <FastForward className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                          <span>Back to Live</span>
+                          {behindLiveSeconds > 0 && (
+                            <span className="hidden font-mono text-[11px] tabular-nums text-white/85 sm:inline">
+                              -{behindLiveSeconds}s
+                            </span>
+                          )}
+                        </button>
+                      )}
                     </div>
 
                     <div className="flex items-center gap-2">
@@ -1098,10 +1401,10 @@ export function HybridPlayer({
                           aria-expanded={ccMenuOpen}
                           aria-label="Captions and live translation"
                           data-testid="cc-menu-button"
-                          className={`inline-flex h-9 items-center gap-1.5 rounded-[2px] border px-2.5 font-mono text-xs backdrop-blur-sm transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-[#C4B5FD] ${
+                          className={`inline-flex h-9 items-center gap-1.5 rounded-md border px-2.5 font-mono text-xs backdrop-blur-sm transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-[#D51D45] ${
                             liveTranslate.enabled || activeSubtitleTrack >= 0
-                              ? 'border-[#C4B5FD]/70 bg-[#7C69EF]/75 text-white'
-                              : 'border-white/15 bg-white/10 text-white hover:border-white/40 hover:bg-white/20'
+                              ? 'border-[#D51D45] bg-[#D51D45] text-white'
+                              : 'border-white/15 bg-[#101014]/75 text-[#F4F4F5] hover:border-white/35 hover:bg-[#1B1B23]'
                           }`}
                         >
                           <Subtitles className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1112,11 +1415,11 @@ export function HybridPlayer({
                           <div
                             role="menu"
                             data-testid="cc-menu-popover"
-                            className="absolute bottom-11 right-0 z-30 max-h-[340px] w-[290px] overflow-y-auto rounded-[2px] border border-white/15 bg-[#151320]/96 p-3 text-left text-white backdrop-blur-md sm:w-[320px]"
+                            className="absolute bottom-11 right-0 z-30 max-h-[340px] w-[290px] overflow-y-auto rounded-lg border border-[#292930] bg-[#101014]/96 p-3.5 text-left text-[#F4F4F5] backdrop-blur-md sm:w-[320px]"
                           >
                             {/* Layer 1: Native Broadcaster HLS Captions */}
                             <div>
-                              <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-white/55">
+                              <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-[#71717A]">
                                 Stream Captions
                               </p>
                               <div className="mt-1.5 space-y-0.5">
@@ -1125,15 +1428,15 @@ export function HybridPlayer({
                                   role="menuitemradio"
                                   aria-checked={activeSubtitleTrack === -1}
                                   onClick={() => handleSelectSubtitleTrack(-1)}
-                                  className={`flex w-full items-center justify-between rounded-[2px] px-2.5 py-1.5 text-xs transition-colors ${
+                                  className={`flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-xs transition-colors ${
                                     activeSubtitleTrack === -1
-                                      ? 'bg-[#7C69EF]/35 text-white'
-                                      : 'text-white/75 hover:bg-white/10 hover:text-white'
+                                      ? 'bg-[#D51D45]/20 text-[#F4F4F5]'
+                                      : 'text-[#A1A1AA] hover:bg-[#1B1B23] hover:text-[#F4F4F5]'
                                   }`}
                                 >
                                   <span>Off</span>
                                   {activeSubtitleTrack === -1 && (
-                                    <span className="font-mono text-[11px]">·</span>
+                                    <span className="font-mono text-[11px] text-[#D51D45]">·</span>
                                   )}
                                 </button>
                                 {subtitleTracks.map((track) => (
@@ -1145,20 +1448,20 @@ export function HybridPlayer({
                                     onClick={() =>
                                       handleSelectSubtitleTrack(track.index)
                                     }
-                                    className={`flex w-full items-center justify-between rounded-[2px] px-2.5 py-1.5 text-xs transition-colors ${
+                                    className={`flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-xs transition-colors ${
                                       activeSubtitleTrack === track.index
-                                        ? 'bg-[#7C69EF]/35 text-white'
-                                        : 'text-white/75 hover:bg-white/10 hover:text-white'
+                                        ? 'bg-[#D51D45]/20 text-[#F4F4F5]'
+                                        : 'text-[#A1A1AA] hover:bg-[#1B1B23] hover:text-[#F4F4F5]'
                                     }`}
                                   >
                                     <span className="truncate">{track.name}</span>
-                                    <span className="font-mono text-[10px] uppercase text-white/60">
+                                    <span className="font-mono text-[10px] uppercase text-[#71717A]">
                                       {track.lang || ''}
                                     </span>
                                   </button>
                                 ))}
                                 {subtitleTracks.length === 0 && (
-                                  <p className="px-2.5 py-1 text-[11px] text-white/45">
+                                  <p className="px-2.5 py-1 text-[11px] text-[#71717A]">
                                     No native subtitle tracks on this stream
                                   </p>
                                 )}
@@ -1166,17 +1469,17 @@ export function HybridPlayer({
                             </div>
 
                             {/* Layer 2: Local In-Browser Whisper AI Live Translate (Beta) */}
-                            <div className="mt-3 border-t border-white/10 pt-3">
+                            <div className="mt-3 border-t border-[#292930] pt-3">
                               <div className="flex items-center justify-between gap-2">
                                 <div className="min-w-0">
-                                  <p className="flex items-center gap-1.5 text-xs font-medium text-white">
+                                  <p className="flex items-center gap-1.5 text-xs font-medium text-[#F4F4F5]">
                                     <Sparkles
-                                      className="h-3.5 w-3.5 text-[#C4B5FD]"
+                                      className="h-3.5 w-3.5 text-[#D51D45]"
                                       aria-hidden="true"
                                     />
                                     <span>AI Live Translate (Beta)</span>
                                   </p>
-                                  <p className="mt-0.5 text-[11px] text-white/55">
+                                  <p className="mt-0.5 text-[11px] text-[#71717A]">
                                     Whisper-tiny · 100% local in browser
                                   </p>
                                 </div>
@@ -1186,10 +1489,10 @@ export function HybridPlayer({
                                   aria-checked={liveTranslate.enabled}
                                   data-testid="ai-translate-toggle"
                                   onClick={liveTranslate.toggle}
-                                  className={`h-7 shrink-0 rounded-[2px] border px-2.5 font-mono text-[11px] font-medium transition-colors ${
+                                  className={`h-7 shrink-0 rounded-md border px-2.5 font-mono text-[11px] font-medium transition-colors ${
                                     liveTranslate.enabled
-                                      ? 'border-[#C4B5FD] bg-[#7C69EF] text-white'
-                                      : 'border-white/20 bg-white/10 text-white/80 hover:border-white/40 hover:text-white'
+                                      ? 'border-[#D51D45] bg-[#D51D45] text-white'
+                                      : 'border-[#292930] bg-[#17171E] text-[#A1A1AA] hover:border-[#3F3F4A] hover:text-[#F4F4F5]'
                                   }`}
                                 >
                                   {liveTranslate.enabled ? 'ON' : 'OFF'}
@@ -1199,13 +1502,13 @@ export function HybridPlayer({
                               {liveTranslate.enabled &&
                                 liveTranslate.status === 'loading-model' && (
                                   <div className="mt-2.5">
-                                    <div className="flex items-center justify-between font-mono text-[10px] text-[#C4B5FD]">
+                                    <div className="flex items-center justify-between font-mono text-[10px] text-[#A1A1AA]">
                                       <span>Downloading Whisper-tiny</span>
                                       <span>{liveTranslate.modelProgress}%</span>
                                     </div>
-                                    <div className="mt-1 h-[2px] w-full bg-white/15">
+                                    <div className="mt-1 h-[2px] w-full rounded-full bg-[#292930]">
                                       <div
-                                        className="h-full bg-[#C4B5FD] transition-all duration-300"
+                                        className="h-full bg-[#D51D45] transition-all duration-300"
                                         style={{
                                           width: `${Math.max(4, liveTranslate.modelProgress)}%`,
                                         }}
@@ -1217,7 +1520,7 @@ export function HybridPlayer({
                               {liveTranslate.enabled &&
                                 (liveTranslate.status === 'listening' ||
                                   liveTranslate.status === 'translating') && (
-                                  <p className="mt-2 font-mono text-[10px] text-[#C4B5FD]">
+                                  <p className="mt-2 font-mono text-[10px] text-[#A1A1AA]">
                                     Listening in 5s windows ·{' '}
                                     {liveTranslate.backend === 'webgpu'
                                       ? 'WebGPU'
@@ -1229,7 +1532,7 @@ export function HybridPlayer({
                                 <p
                                   role="status"
                                   data-testid="ai-translate-notice"
-                                  className="mt-2 border border-white/15 bg-white/5 px-2.5 py-2 text-[11px] leading-relaxed text-[#F8C8DC]"
+                                  className="mt-2 rounded-md border border-[#292930] bg-[#17171E] px-2.5 py-2 text-[11px] leading-relaxed text-[#F4F4F5]/90"
                                 >
                                   {liveTranslate.notice}
                                 </p>
@@ -1237,25 +1540,25 @@ export function HybridPlayer({
                             </div>
 
                             {/* Layer 3: Zero-Code Instant Browser Live Translate Tip */}
-                            <div className="mt-3 border-t border-white/10 pt-2.5">
+                            <div className="mt-3 border-t border-[#292930] pt-2.5">
                               <button
                                 type="button"
                                 aria-expanded={browserTipOpen}
                                 data-testid="browser-live-translate-toggle"
                                 onClick={() => setBrowserTipOpen((open) => !open)}
-                                className="flex w-full items-center justify-between gap-2 py-0.5 text-left text-[11px] font-medium text-white/80 transition-colors hover:text-white"
+                                className="flex w-full items-center justify-between gap-2 py-0.5 text-left text-[11px] font-medium text-[#A1A1AA] transition-colors hover:text-[#F4F4F5]"
                               >
                                 <span>
                                   Instant Browser Live Translate (Chrome / Android)
                                 </span>
                                 {browserTipOpen ? (
                                   <ChevronDown
-                                    className="h-3.5 w-3.5 shrink-0 text-white/60"
+                                    className="h-3.5 w-3.5 shrink-0 text-[#71717A]"
                                     aria-hidden="true"
                                   />
                                 ) : (
                                   <ChevronRight
-                                    className="h-3.5 w-3.5 shrink-0 text-white/60"
+                                    className="h-3.5 w-3.5 shrink-0 text-[#71717A]"
                                     aria-hidden="true"
                                   />
                                 )}
@@ -1263,16 +1566,16 @@ export function HybridPlayer({
                               {browserTipOpen && (
                                 <div
                                   data-testid="browser-live-translate-tip"
-                                  className="mt-2 space-y-1.5 border-l border-[#C4B5FD]/40 pl-2.5 text-[11px] leading-relaxed text-white/70"
+                                  className="mt-2 space-y-1.5 rounded-md border border-[#292930] bg-[#17171E] p-2.5 text-[11px] leading-relaxed text-[#A1A1AA]"
                                 >
                                   <p>
-                                    <span className="font-medium text-white">
+                                    <span className="font-medium text-[#F4F4F5]">
                                       Desktop (Chrome):
                                     </span>{' '}
                                     Settings → Accessibility → Live Caption → Turn on Live Translate (English)
                                   </p>
                                   <p>
-                                    <span className="font-medium text-white">
+                                    <span className="font-medium text-[#F4F4F5]">
                                       Android:
                                     </span>{' '}
                                     Volume Button → Tap Live Caption icon → Enable Live Translate
@@ -1294,7 +1597,7 @@ export function HybridPlayer({
                           }}
                           aria-expanded={qualityMenuOpen}
                           aria-label="Stream quality"
-                          className="inline-flex h-9 items-center gap-1.5 rounded-[2px] border border-white/15 bg-white/10 px-2.5 font-mono text-xs tabular-nums text-white backdrop-blur-sm transition-colors duration-200 hover:border-white/40 hover:bg-white/20 focus-visible:outline-2 focus-visible:outline-[#C4B5FD]"
+                          className="inline-flex h-9 items-center gap-1.5 rounded-md border border-white/15 bg-[#101014]/75 px-2.5 font-mono text-xs tabular-nums text-[#F4F4F5] backdrop-blur-sm transition-colors duration-200 hover:border-white/35 hover:bg-[#1B1B23] focus-visible:outline-2 focus-visible:outline-[#D51D45]"
                         >
                           <SlidersHorizontal
                             className="h-3.5 w-3.5"
@@ -1306,20 +1609,22 @@ export function HybridPlayer({
                         {qualityMenuOpen && (
                           <div
                             role="menu"
-                            className="absolute bottom-11 right-0 z-20 min-w-[120px] rounded-[2px] border border-white/15 bg-[#151320]/95 py-1 text-left backdrop-blur-md"
+                            className="absolute bottom-11 right-0 z-20 min-w-[128px] rounded-lg border border-[#292930] bg-[#101014]/96 p-1 text-left backdrop-blur-md"
                           >
                             <button
                               type="button"
                               role="menuitem"
                               onClick={() => handleSelectLevel(-1)}
-                              className={`flex w-full items-center justify-between px-3 py-1.5 font-mono text-xs transition-colors ${
+                              className={`flex w-full items-center justify-between rounded-md px-2.5 py-1.5 font-mono text-xs transition-colors ${
                                 currentLevel === -1
-                                  ? 'bg-[#7C69EF]/30 text-white'
-                                  : 'text-white/75 hover:bg-white/10 hover:text-white'
+                                  ? 'bg-[#D51D45]/20 text-[#F4F4F5]'
+                                  : 'text-[#A1A1AA] hover:bg-[#1B1B23] hover:text-[#F4F4F5]'
                               }`}
                             >
                               <span>Auto</span>
-                              {currentLevel === -1 && <span>·</span>}
+                              {currentLevel === -1 && (
+                                <span className="text-[#D51D45]">·</span>
+                              )}
                             </button>
                             {levels.map((lvl) => (
                               <button
@@ -1327,18 +1632,20 @@ export function HybridPlayer({
                                 type="button"
                                 role="menuitem"
                                 onClick={() => handleSelectLevel(lvl.index)}
-                                className={`flex w-full items-center justify-between px-3 py-1.5 font-mono text-xs tabular-nums transition-colors ${
+                                className={`flex w-full items-center justify-between rounded-md px-2.5 py-1.5 font-mono text-xs tabular-nums transition-colors ${
                                   currentLevel === lvl.index
-                                    ? 'bg-[#7C69EF]/30 text-white'
-                                    : 'text-white/75 hover:bg-white/10 hover:text-white'
+                                    ? 'bg-[#D51D45]/20 text-[#F4F4F5]'
+                                    : 'text-[#A1A1AA] hover:bg-[#1B1B23] hover:text-[#F4F4F5]'
                                 }`}
                               >
                                 <span>{lvl.label}</span>
-                                {currentLevel === lvl.index && <span>·</span>}
+                                {currentLevel === lvl.index && (
+                                  <span className="text-[#D51D45]">·</span>
+                                )}
                               </button>
                             ))}
                             {levels.length === 0 && (
-                              <span className="block px-3 py-1.5 text-[11px] text-white/50">
+                              <span className="block px-2.5 py-1.5 text-[11px] text-[#71717A]">
                                 Single stream
                               </span>
                             )}
@@ -1351,7 +1658,7 @@ export function HybridPlayer({
                           type="button"
                           onClick={handleTogglePiP}
                           aria-label="Picture in Picture"
-                          className="flex h-9 w-9 items-center justify-center rounded-[2px] border border-white/15 bg-white/10 text-white backdrop-blur-sm transition-colors duration-200 hover:border-white/40 hover:bg-white/20 focus-visible:outline-2 focus-visible:outline-[#C4B5FD]"
+                          className="flex h-9 w-9 items-center justify-center rounded-md border border-white/15 bg-[#101014]/75 text-[#F4F4F5] backdrop-blur-sm transition-colors duration-200 hover:border-white/35 hover:bg-[#1B1B23] focus-visible:outline-2 focus-visible:outline-[#D51D45]"
                         >
                           <PictureInPicture2
                             className="h-4 w-4"
@@ -1366,7 +1673,7 @@ export function HybridPlayer({
                         aria-label={
                           isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'
                         }
-                        className="flex h-9 w-9 items-center justify-center rounded-[2px] border border-white/15 bg-white/10 text-white backdrop-blur-sm transition-colors duration-200 hover:border-white/40 hover:bg-white/20 focus-visible:outline-2 focus-visible:outline-[#C4B5FD]"
+                        className="flex h-9 w-9 items-center justify-center rounded-md border border-white/15 bg-[#101014]/75 text-[#F4F4F5] backdrop-blur-sm transition-colors duration-200 hover:border-white/35 hover:bg-[#1B1B23] focus-visible:outline-2 focus-visible:outline-[#D51D45]"
                       >
                         {isFullscreen ? (
                           <Minimize className="h-4 w-4" aria-hidden="true" />
@@ -1383,41 +1690,291 @@ export function HybridPlayer({
         </div>
       </div>
 
-      {/* Editorial Stage Info & 3-Stage Manual Source Switcher Row */}
-      <div className="mx-auto mt-4 flex max-w-[900px] flex-col justify-between gap-4 border-b border-purple-900/10 pb-5 sm:flex-row sm:items-end">
+      {/* TV Channel Tuner Bar: Prev / 3-Digit Direct Dial / Next + Guide or Quick Search */}
+      <div
+        data-testid="channel-tuner-bar"
+        className={`${
+          isWatchMode ? 'mt-3.5 w-full' : 'mx-auto mt-4 max-w-5xl'
+        } flex flex-col gap-3 rounded-lg border border-[#292930] bg-[#17171E]/85 p-3 sm:flex-row sm:items-center sm:justify-between`}
+      >
+        {/* Left: Prev Channel + 3-Digit Channel Number Direct Input + Next Channel */}
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={onPrevChannel}
+            disabled={!hasPrevChannel || !onPrevChannel}
+            data-testid="prev-channel-button"
+            aria-label="Previous channel"
+            className="inline-flex h-9 items-center gap-1 whitespace-nowrap rounded-md border border-[#292930] bg-[#101014] px-2.5 text-xs font-medium text-[#F4F4F5] transition-colors duration-200 hover:border-[#3F3F4A] hover:bg-[#1B1B23] disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D51D45]"
+          >
+            <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Prev</span>
+          </button>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              submitChannelDial(dialInput);
+            }}
+            className="flex items-center overflow-hidden rounded-md border border-[#292930] bg-[#101014] transition-colors focus-within:border-[#D51D45]"
+          >
+            <span className="flex h-9 items-center border-r border-[#292930] px-2 font-mono text-[11px] font-semibold text-[#D51D45]">
+              <Hash className="mr-0.5 h-3 w-3" aria-hidden="true" />
+              CH
+            </span>
+            <label htmlFor="channel-number-tuner" className="sr-only">
+              Enter 3-digit channel number
+            </label>
+            <input
+              id="channel-number-tuner"
+              data-testid="channel-number-input"
+              type="text"
+              inputMode="numeric"
+              pattern="[0-9]*"
+              maxLength={3}
+              value={dialInput}
+              onChange={(e) => {
+                const digits = e.target.value.replace(/\D/g, '').slice(0, 3);
+                setDialInput(digits);
+                setDialFeedback(null);
+                if (digits.length === 3) {
+                  submitChannelDial(digits);
+                }
+              }}
+              placeholder={activeChannelNumberLabel}
+              className="h-9 w-16 bg-transparent px-2.5 text-center font-mono text-xs font-semibold tracking-widest tabular-nums text-[#F4F4F5] placeholder:text-[#71717A] focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={!dialInput}
+              className="h-9 border-l border-[#292930] px-2.5 text-[11px] font-semibold text-[#A1A1AA] transition-colors hover:bg-[#1B1B23] hover:text-[#F4F4F5] disabled:opacity-40"
+            >
+              Go
+            </button>
+          </form>
+
+          <button
+            type="button"
+            onClick={onNextChannel}
+            disabled={!hasNextChannel || !onNextChannel}
+            data-testid="next-channel-button"
+            aria-label="Next channel"
+            className="inline-flex h-9 items-center gap-1 whitespace-nowrap rounded-md border border-[#292930] bg-[#101014] px-2.5 text-xs font-medium text-[#F4F4F5] transition-colors duration-200 hover:border-[#3F3F4A] hover:bg-[#1B1B23] disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D51D45]"
+          >
+            <span>Next</span>
+            <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+
+          {dialFeedback && (
+            <span
+              role="status"
+              data-testid="channel-dial-feedback"
+              className="text-xs text-[#A1A1AA]"
+            >
+              {dialFeedback}
+            </span>
+          )}
+        </div>
+
+        {/* Right: Channel Guide & Language/Country Sidebar Toggle in Watch Mode, or Inline Search in Default Mode */}
+        {isWatchMode && onToggleSidebar ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onToggleSidebar}
+              data-testid="tuner-open-sidebar-button"
+              className={`inline-flex h-9 items-center gap-2 whitespace-nowrap rounded-md border px-3 text-xs font-medium transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D51D45] ${
+                sidebarOpen
+                  ? 'border-[#D51D45]/70 bg-[#D51D45]/15 text-[#F4F4F5]'
+                  : 'border-[#292930] bg-[#101014] text-[#F4F4F5] hover:border-[#D51D45]/70 hover:bg-[#1B1B23]'
+              }`}
+            >
+              <PanelRightOpen
+                className="h-3.5 w-3.5 text-[#D51D45]"
+                aria-hidden="true"
+              />
+              <span>
+                {sidebarOpen
+                  ? 'Hide Channel Guide'
+                  : 'Browse Channels · Languages · Countries'}
+              </span>
+            </button>
+          </div>
+        ) : (
+          <div className="relative w-full sm:w-80">
+            <div className="flex items-center rounded-md border border-[#292930] bg-[#101014] px-2.5 transition-colors focus-within:border-[#D51D45]">
+              <Search
+                className="pointer-events-none h-3.5 w-3.5 shrink-0 text-[#71717A]"
+                aria-hidden="true"
+              />
+              <label htmlFor="player-quick-search" className="sr-only">
+                Search any channel by name, language, or 3-digit number
+              </label>
+              <input
+                id="player-quick-search"
+                data-testid="player-quick-search"
+                type="search"
+                value={quickSearch}
+                onFocus={() => setQuickSearchOpen(true)}
+                onBlur={() => {
+                  window.setTimeout(() => setQuickSearchOpen(false), 160);
+                }}
+                onChange={(e) => {
+                  setQuickSearch(e.target.value);
+                  setQuickSearchOpen(true);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && quickSearchResults.length > 0 && onSelectChannel) {
+                    e.preventDefault();
+                    onSelectChannel(quickSearchResults[0]);
+                    setQuickSearch('');
+                    setQuickSearchOpen(false);
+                  } else if (e.key === 'Escape') {
+                    setQuickSearchOpen(false);
+                  }
+                }}
+                placeholder="Find channel, language, or #101..."
+                className="h-9 w-full bg-transparent px-2 text-xs text-[#F4F4F5] placeholder:text-[#71717A] focus:outline-none"
+              />
+              {quickSearch && (
+                <button
+                  type="button"
+                  onClick={() => setQuickSearch('')}
+                  aria-label="Clear quick channel search"
+                  className="flex h-6 w-6 items-center justify-center rounded text-[#71717A] hover:text-[#F4F4F5]"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+
+            {quickSearchOpen && quickSearch.trim().length > 0 && (
+              <div
+                role="listbox"
+                aria-label="Quick channel matches"
+                data-testid="player-quick-search-results"
+                className="absolute left-0 right-0 top-11 z-40 max-h-72 overflow-y-auto rounded-lg border border-[#292930] bg-[#101014] p-1 shadow-2xl shadow-black/80"
+              >
+                {quickSearchResults.length === 0 ? (
+                  <p className="px-3 py-2.5 text-xs text-[#71717A]">
+                    No channels match &ldquo;{quickSearch.trim()}&rdquo;
+                  </p>
+                ) : (
+                  quickSearchResults.map((item) => {
+                    const itemNum = formatChannelNumber(item.channelNumber);
+                    const itemLang = resolveChannelLanguage(item);
+                    const isCurrent = item.id === channel.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        role="option"
+                        aria-selected={isCurrent}
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          onSelectChannel?.(item);
+                          setQuickSearch('');
+                          setQuickSearchOpen(false);
+                        }}
+                        className={`flex w-full items-center justify-between gap-2.5 rounded-md px-2.5 py-2 text-left transition-colors ${
+                          isCurrent
+                            ? 'bg-[#D51D45]/15 text-white'
+                            : 'text-[#F4F4F5] hover:bg-[#1B1B23]'
+                        }`}
+                      >
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <span className="font-mono text-xs font-semibold tabular-nums text-[#D51D45]">
+                            {itemNum}
+                          </span>
+                          <div className="min-w-0">
+                            <p className="truncate text-xs font-semibold text-[#F4F4F5]">
+                              {item.name}
+                            </p>
+                            <p className="truncate text-[11px] text-[#71717A]">
+                              {item.category} · {itemLang}
+                            </p>
+                          </div>
+                        </div>
+                        {isCurrent && (
+                          <span className="font-mono shrink-0 text-[10px] uppercase text-[#D51D45]">
+                            Live
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Cinematic Stage Info & 3-Stage Manual Source Switcher Row */}
+      <div
+        className={`${
+          isWatchMode ? 'mt-4 w-full' : 'mx-auto mt-5 max-w-5xl'
+        } flex flex-col justify-between gap-4 border-b border-[#292930] pb-4 sm:flex-row sm:items-end`}
+      >
         <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2 text-xs text-[#6E6B7B]">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-[#A1A1AA]">
+            <span className="font-mono font-semibold tabular-nums text-[#F4F4F5]">
+              CH {activeChannelNumberLabel}
+            </span>
+            <span aria-hidden="true" className="text-[#71717A]">·</span>
             <span>{channel.category}</span>
+            <span aria-hidden="true" className="text-[#71717A]">·</span>
+            <span>{activeChannelLanguage}</span>
             {channel.network && (
               <>
-                <span aria-hidden="true">·</span>
+                <span aria-hidden="true" className="text-[#71717A]">·</span>
                 <span className="truncate">{channel.network}</span>
               </>
             )}
-            <span aria-hidden="true">·</span>
-            <span className="font-mono text-[11px] uppercase tracking-wider text-[#1F1D2B]/70">
-              {phase === 'loading'
-                ? 'Connecting'
-                : phase === 'error'
-                  ? 'Offline'
-                  : 'Live'}
-            </span>
+            <span aria-hidden="true" className="text-[#71717A]">·</span>
+            {isBehindLive ? (
+              <button
+                type="button"
+                onClick={handleJumpToLive}
+                className="inline-flex items-center gap-1 font-mono text-[11px] font-semibold uppercase tracking-wider text-[#D51D45] underline-offset-2 hover:text-[#F02D58] hover:underline"
+              >
+                <FastForward className="h-3 w-3 fill-current" aria-hidden="true" />
+                <span>Jump to Live (-{behindLiveSeconds}s)</span>
+              </button>
+            ) : (
+              <span
+                className={`font-mono text-[11px] font-medium uppercase tracking-wider ${
+                  phase === 'playing' || phase === 'fallback'
+                    ? 'text-[#D51D45]'
+                    : 'text-[#A1A1AA]'
+                }`}
+              >
+                {phase === 'loading'
+                  ? 'Connecting'
+                  : phase === 'error'
+                    ? 'Offline'
+                    : 'Live'}
+              </span>
+            )}
           </div>
 
           <div className="mt-1.5 flex flex-wrap items-center gap-3">
-            <h1 className="font-display text-2xl font-semibold tracking-tight text-[#1F1D2B] sm:text-3xl">
+            <h2
+              data-testid="player-channel-title"
+              className="font-display text-2xl font-bold tracking-[-0.015em] text-[#F4F4F5] sm:text-3xl"
+            >
               {channel.name}
-            </h1>
+            </h2>
             <span
               data-testid="active-source-tag"
-              className="inline-block rounded-[2px] border border-[#7C69EF]/25 bg-[#EDE6FA]/65 px-2 py-0.5 font-mono text-[11px] font-medium tracking-wide text-[#5B48D1]"
+              className="inline-block rounded-md border border-[#292930] bg-[#17171E] px-2.5 py-0.5 font-mono text-[11px] font-medium tracking-wide text-[#A1A1AA]"
             >
               {activeSourceLabel}
             </span>
           </div>
 
           {channel.description && (
-            <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-[#6E6B7B]">
+            <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-[#A1A1AA]">
               {channel.description}
             </p>
           )}
@@ -1429,12 +1986,12 @@ export function HybridPlayer({
             <div
               role="group"
               aria-label="Stream source"
-              className="flex items-center gap-2.5 border-r border-purple-900/10 pr-4 text-xs sm:gap-3 sm:pr-5"
+              className="flex items-center gap-2.5 border-r border-[#292930] pr-4 text-xs sm:gap-3 sm:pr-5"
             >
               {switcherModes.map((item, idx) => (
                 <div key={item.mode} className="flex items-center gap-2.5 sm:gap-3">
                   {idx > 0 && (
-                    <span aria-hidden="true" className="text-purple-900/20">
+                    <span aria-hidden="true" className="text-[#292930]">
                       |
                     </span>
                   )}
@@ -1442,15 +1999,15 @@ export function HybridPlayer({
                     type="button"
                     onClick={() => handleManualSourceSwitch(item.mode)}
                     aria-pressed={sourceMode === item.mode}
-                    className={`relative whitespace-nowrap py-1 font-medium transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#7C69EF] ${
+                    className={`relative whitespace-nowrap py-1 font-medium transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#D51D45] ${
                       sourceMode === item.mode
-                        ? 'text-[#7C69EF]'
-                        : 'text-[#6E6B7B] hover:text-[#1F1D2B]'
+                        ? 'text-[#F4F4F5]'
+                        : 'text-[#71717A] hover:text-[#F4F4F5]'
                     }`}
                   >
                     {item.label}
                     <span
-                      className={`absolute bottom-0 left-0 right-0 h-[1.5px] bg-[#7C69EF] transition-transform duration-200 ${
+                      className={`absolute bottom-0 left-0 right-0 h-[2px] bg-[#D51D45] transition-transform duration-200 ${
                         sourceMode === item.mode ? 'scale-x-100' : 'scale-x-0'
                       }`}
                     />
@@ -1469,14 +2026,14 @@ export function HybridPlayer({
                 ? `Remove ${channel.name} from favorites`
                 : `Add ${channel.name} to favorites`
             }
-            className={`inline-flex h-10 items-center gap-2 whitespace-nowrap rounded-[2px] border px-3.5 text-xs font-medium transition-all duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7C69EF] ${
+            className={`inline-flex h-10 items-center gap-2 whitespace-nowrap rounded-md border px-3.5 text-xs font-medium transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D51D45] ${
               isFavorite
-                ? 'border-[#7C69EF]/40 bg-[#7C69EF]/10 text-[#7C69EF]'
-                : 'border-purple-900/15 bg-white/60 text-[#1F1D2B] backdrop-blur-md hover:border-[#6B8AFD] hover:text-[#6B8AFD]'
+                ? 'border-[#D51D45]/60 bg-[#D51D45]/15 text-[#F4F4F5]'
+                : 'border-[#292930] bg-[#17171E] text-[#F4F4F5] hover:border-[#3F3F4A] hover:bg-[#1B1B23]'
             }`}
           >
             <Star
-              className={`h-3.5 w-3.5 ${isFavorite ? 'fill-[#7C69EF]' : ''}`}
+              className={`h-3.5 w-3.5 ${isFavorite ? 'fill-[#D51D45] text-[#D51D45]' : 'text-[#A1A1AA]'}`}
               aria-hidden="true"
             />
             <span>{isFavorite ? 'Favorited' : 'Save Channel'}</span>
@@ -1485,11 +2042,15 @@ export function HybridPlayer({
       </div>
 
       {/* Connection Mode + Diagnostic Status Line + Quick Retry + Shortcut Legend */}
-      <div className="mx-auto mt-2.5 flex max-w-[900px] flex-wrap items-center justify-between gap-2 text-xs text-[#6E6B7B]">
+      <div
+        className={`${
+          isWatchMode ? 'mt-3 w-full' : 'mx-auto mt-3 max-w-5xl'
+        } flex flex-wrap items-center justify-between gap-2 text-xs text-[#71717A]`}
+      >
         <div className="flex flex-wrap items-center gap-3">
           <span
             data-testid="player-connection-mode"
-            className="font-mono text-[11px] text-[#1F1D2B]/75"
+            className="font-mono text-[11px] text-[#A1A1AA]"
           >
             {getPlayerModeDescription(sourceMode, relayKind, channel.fallback)}
           </span>
@@ -1498,7 +2059,7 @@ export function HybridPlayer({
               role="status"
               aria-live="polite"
               data-testid="player-status-notice"
-              className="text-xs text-[#6E6B7B]"
+              className="text-xs text-[#A1A1AA]"
             >
               {diagnosticMsg}
             </p>
@@ -1507,7 +2068,7 @@ export function HybridPlayer({
             <button
               type="button"
               onClick={handleRetryStream}
-              className="inline-flex items-center gap-1 font-medium text-[#7C69EF] underline-offset-4 transition-colors hover:text-[#6B8AFD] hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7C69EF]"
+              className="inline-flex items-center gap-1 font-medium text-[#D51D45] underline-offset-4 transition-colors hover:text-[#F02D58] hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D51D45]"
             >
               <RefreshCw className="h-3 w-3" aria-hidden="true" />
               <span>Retry Stream</span>
@@ -1515,8 +2076,10 @@ export function HybridPlayer({
           )}
         </div>
 
-        <span className="hidden font-mono text-[11px] text-[#6E6B7B]/70 sm:inline">
-          Space play · M mute · F fullscreen
+        <span className="hidden font-mono text-[11px] text-[#71717A] lg:inline">
+          {isWatchMode
+            ? '0-9 dial · P/N prev/next · G guide · Space pause · L live · F fullscreen'
+            : '0-9 dial · P/N prev/next · Space pause · L live · F fullscreen'}
         </span>
       </div>
     </section>

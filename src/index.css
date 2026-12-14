@@ -5,22 +5,24 @@
   --font-sans: "DM Sans", -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 
-  --color-cream: #FAF8FA;
-  --color-ink: #1F1D2B;
-  --color-muted: #6E6B7B;
-  --color-accent: #7C69EF;
-  --color-accent-hover: #6B8AFD;
-  --color-strawberry-soft: #FDE4EC;
-  --color-strawberry: #F8C8DC;
-  --color-lavender-soft: #EDE6FA;
-  --color-lavender: #C4B5FD;
+  --color-obsidian: #0B0B0F;
+  --color-obsidian-soft: #101014;
+  --color-surface: #17171E;
+  --color-card: #1B1B23;
+  --color-crimson: #D51D45;
+  --color-crimson-hover: #F02D58;
+  --color-ink: #F4F4F5;
+  --color-ink-secondary: #A1A1AA;
+  --color-muted: #71717A;
+  --color-hairline: #292930;
 }
 
 @layer base {
   html {
     font-family: var(--font-sans);
-    background-color: var(--color-cream);
+    background-color: var(--color-obsidian);
     color: var(--color-ink);
+    color-scheme: dark;
     scroll-behavior: smooth;
   }
 
@@ -29,71 +31,87 @@
   }
 }
 
-/* Slow, serene milky wave drift animations — compositor-only transforms */
-@keyframes milky-drift-a {
+/* Subtle cinematic ambient drift — compositor-only transforms */
+@keyframes cinema-drift-a {
   0%, 100% {
     transform: translate3d(0%, 0%, 0) scale(1);
   }
   50% {
-    transform: translate3d(3%, -2.5%, 0) scale(1.04);
+    transform: translate3d(2%, -1.5%, 0) scale(1.03);
   }
 }
 
-@keyframes milky-drift-b {
+@keyframes cinema-drift-b {
   0%, 100% {
     transform: translate3d(0%, 0%, 0) scale(1);
   }
   50% {
-    transform: translate3d(-3.5%, 2%, 0) scale(1.05);
+    transform: translate3d(-2%, 1.5%, 0) scale(1.03);
   }
 }
 
-@keyframes milky-wave-slide {
-  0%, 100% {
-    transform: translate3d(0%, 0%, 0);
+@keyframes hero-fade-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
   }
-  50% {
-    transform: translate3d(-2.5%, 1.2%, 0);
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
   }
 }
 
-.animate-milky-a {
-  animation: milky-drift-a 28s ease-in-out infinite;
+.animate-cinema-a {
+  animation: cinema-drift-a 32s ease-in-out infinite;
   will-change: transform;
 }
 
-.animate-milky-b {
-  animation: milky-drift-b 34s ease-in-out infinite;
+.animate-cinema-b {
+  animation: cinema-drift-b 38s ease-in-out infinite;
   will-change: transform;
 }
 
-.animate-milky-wave {
-  animation: milky-wave-slide 38s ease-in-out infinite;
-  will-change: transform;
+.animate-hero-reveal {
+  animation: hero-fade-in 320ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .animate-milky-a,
-  .animate-milky-b,
-  .animate-milky-wave {
+  html {
+    scroll-behavior: auto;
+  }
+
+  .animate-cinema-a,
+  .animate-cinema-b,
+  .animate-hero-reveal {
     animation: none;
   }
 }
 
-/* Clean, minimal custom scrollbars */
+/* Subtle dark scrollbar for horizontal rails and panels */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 
 ::-webkit-scrollbar-track {
-  background: transparent;
+  background: #0B0B0F;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(31, 29, 43, 0.14);
+  background: #292930;
+  border-radius: 3px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(124, 105, 239, 0.4);
+  background: #3F3F4A;
+}
+
+/* Utility to hide scrollbars cleanly on horizontal discovery rails */
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }

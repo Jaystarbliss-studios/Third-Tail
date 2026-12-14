@@ -209,24 +209,24 @@ export function PlaylistImporter({
       aria-labelledby="importer-title"
       className="fixed inset-0 z-50 flex justify-end"
     >
-      {/* Soft milky scrim backdrop */}
+      {/* Dark cinematic scrim backdrop */}
       <div
         onClick={onClose}
-        className="fixed inset-0 bg-[#1F1D2B]/25 backdrop-blur-[2px] transition-opacity"
+        className="fixed inset-0 bg-black/80 transition-opacity"
       />
 
-      {/* Slide-over drawer panel */}
-      <div className="relative z-10 flex h-full w-full max-w-md flex-col border-l border-purple-900/15 bg-[#FAF8FA]/95 backdrop-blur-xl">
+      {/* Dark Slide-over Drawer Panel */}
+      <div className="relative z-10 flex h-full w-full max-w-md flex-col border-l border-[#292930] bg-[#101014] shadow-2xl shadow-black/70">
         {/* Drawer Header */}
-        <div className="flex items-center justify-between border-b border-purple-900/10 px-6 py-5">
+        <div className="flex items-center justify-between border-b border-[#292930] px-6 py-5">
           <div>
             <h2
               id="importer-title"
-              className="font-display text-base font-semibold tracking-tight text-[#1F1D2B]"
+              className="font-display text-base font-bold tracking-tight text-[#F4F4F5]"
             >
               Import Playlist
             </h2>
-            <p className="mt-0.5 text-xs text-[#6E6B7B]">
+            <p className="mt-0.5 text-xs text-[#71717A]">
               Text metadata parsed on server · video streams directly in-browser
             </p>
           </div>
@@ -234,7 +234,7 @@ export function PlaylistImporter({
             type="button"
             onClick={onClose}
             aria-label="Close playlist importer"
-            className="flex h-10 w-10 items-center justify-center rounded-[2px] text-[#6E6B7B] transition-colors hover:bg-purple-900/5 hover:text-[#1F1D2B] focus-visible:outline-2 focus-visible:outline-[#7C69EF]"
+            className="flex h-10 w-10 items-center justify-center rounded-md text-[#A1A1AA] transition-colors hover:bg-[#17171E] hover:text-[#F4F4F5] focus-visible:outline-2 focus-visible:outline-[#D51D45]"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -244,7 +244,7 @@ export function PlaylistImporter({
         <div
           role="tablist"
           aria-label="Import method"
-          className="flex gap-6 border-b border-purple-900/10 px-6"
+          className="flex gap-6 border-b border-[#292930] px-6"
         >
           <button
             type="button"
@@ -257,13 +257,13 @@ export function PlaylistImporter({
             }}
             className={`relative py-3.5 text-xs font-medium tracking-wide transition-colors ${
               activeTab === 'm3u'
-                ? 'text-[#1F1D2B]'
-                : 'text-[#6E6B7B] hover:text-[#1F1D2B]'
+                ? 'text-[#F4F4F5]'
+                : 'text-[#A1A1AA] hover:text-[#F4F4F5]'
             }`}
           >
             M3U Playlist URL
             <span
-              className={`absolute bottom-0 left-0 right-0 h-[2px] bg-[#7C69EF] transition-transform duration-200 ${
+              className={`absolute bottom-0 left-0 right-0 h-[2px] bg-[#D51D45] transition-transform duration-200 ${
                 activeTab === 'm3u' ? 'scale-x-100' : 'scale-x-0'
               }`}
             />
@@ -280,13 +280,13 @@ export function PlaylistImporter({
             }}
             className={`relative py-3.5 text-xs font-medium tracking-wide transition-colors ${
               activeTab === 'xtream'
-                ? 'text-[#1F1D2B]'
-                : 'text-[#6E6B7B] hover:text-[#1F1D2B]'
+                ? 'text-[#F4F4F5]'
+                : 'text-[#A1A1AA] hover:text-[#F4F4F5]'
             }`}
           >
             Xtream Codes Login
             <span
-              className={`absolute bottom-0 left-0 right-0 h-[2px] bg-[#7C69EF] transition-transform duration-200 ${
+              className={`absolute bottom-0 left-0 right-0 h-[2px] bg-[#D51D45] transition-transform duration-200 ${
                 activeTab === 'xtream' ? 'scale-x-100' : 'scale-x-0'
               }`}
             />
@@ -300,7 +300,7 @@ export function PlaylistImporter({
               <div>
                 <label
                   htmlFor="m3u-url-input"
-                  className="block text-xs font-medium text-[#1F1D2B]"
+                  className="block text-xs font-medium text-[#F4F4F5]"
                 >
                   Playlist URL (.m3u or .m3u8)
                 </label>
@@ -310,17 +310,17 @@ export function PlaylistImporter({
                   value={m3uUrl}
                   onChange={(e) => setM3uUrl(e.target.value)}
                   placeholder="https://example.com/channels.m3u"
-                  className="mt-1.5 h-10 w-full rounded-[2px] border border-purple-900/15 bg-white/75 px-3 text-sm text-[#1F1D2B] placeholder:text-[#6E6B7B]/60 focus:border-[#7C69EF] focus:outline-none"
+                  className="mt-1.5 h-10 w-full rounded-md border border-[#292930] bg-[#17171E] px-3 text-sm text-[#F4F4F5] placeholder:text-[#71717A] focus:border-[#D51D45] focus:outline-none"
                 />
               </div>
 
               <div>
                 <label
                   htmlFor="m3u-name-input"
-                  className="block text-xs font-medium text-[#1F1D2B]"
+                  className="block text-xs font-medium text-[#F4F4F5]"
                 >
                   Playlist Label{' '}
-                  <span className="font-normal text-[#6E6B7B]">(optional)</span>
+                  <span className="font-normal text-[#71717A]">(optional)</span>
                 </label>
                 <input
                   id="m3u-name-input"
@@ -328,7 +328,7 @@ export function PlaylistImporter({
                   value={m3uName}
                   onChange={(e) => setM3uName(e.target.value)}
                   placeholder="e.g. Kids & Family"
-                  className="mt-1.5 h-10 w-full rounded-[2px] border border-purple-900/15 bg-white/75 px-3 text-sm text-[#1F1D2B] placeholder:text-[#6E6B7B]/60 focus:border-[#7C69EF] focus:outline-none"
+                  className="mt-1.5 h-10 w-full rounded-md border border-[#292930] bg-[#17171E] px-3 text-sm text-[#F4F4F5] placeholder:text-[#71717A] focus:border-[#D51D45] focus:outline-none"
                 />
               </div>
 
@@ -336,7 +336,7 @@ export function PlaylistImporter({
                 <button
                   type="submit"
                   disabled={isSubmitting}
-                  className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-[2px] bg-[#7C69EF] px-4 text-xs font-medium tracking-wide text-white transition-colors duration-200 hover:bg-[#6B8AFD] disabled:cursor-not-allowed disabled:opacity-60"
+                  className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-md bg-[#D51D45] px-4 text-xs font-semibold tracking-wide text-white transition-colors duration-200 hover:bg-[#F02D58] disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   {isSubmitting ? (
                     <>
@@ -352,9 +352,9 @@ export function PlaylistImporter({
                   type="button"
                   disabled={isSubmitting}
                   onClick={handleLoadDemoKids}
-                  className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-[2px] border border-purple-900/15 bg-white/70 px-4 text-xs font-medium text-[#1F1D2B] transition-colors duration-200 hover:border-[#7C69EF] hover:text-[#7C69EF] disabled:cursor-not-allowed disabled:opacity-60"
+                  className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-md border border-[#292930] bg-[#17171E] px-4 text-xs font-medium text-[#F4F4F5] transition-colors duration-200 hover:border-[#3F3F4A] hover:bg-[#1B1B23] disabled:cursor-not-allowed disabled:opacity-60"
                 >
-                  <Sparkles className="h-3.5 w-3.5 text-[#7C69EF]" aria-hidden="true" />
+                  <Sparkles className="h-3.5 w-3.5 text-[#D51D45]" aria-hidden="true" />
                   <span>Load Demo Kids Playlist</span>
                 </button>
               </div>
@@ -363,13 +363,13 @@ export function PlaylistImporter({
             <div className="space-y-5">
               {/* Active In-Memory Xtream Session Banner + Disconnect Button */}
               {xtreamSession && (
-                <div className="border border-[#7C69EF]/30 bg-[#EDE6FA]/55 p-4">
+                <div className="rounded-lg border border-[#D51D45]/40 bg-[#D51D45]/10 p-4">
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
-                      <p className="font-display text-xs font-semibold text-[#1F1D2B]">
+                      <p className="font-display text-xs font-semibold text-[#F4F4F5]">
                         Active In-Memory Session
                       </p>
-                      <p className="mt-0.5 truncate font-mono text-[11px] text-[#6E6B7B]">
+                      <p className="mt-0.5 truncate font-mono text-[11px] text-[#A1A1AA]">
                         {xtreamSession.playlist.sourceLabel} ·{' '}
                         {xtreamSession.channels.length} channels
                       </p>
@@ -378,7 +378,7 @@ export function PlaylistImporter({
                   <button
                     type="button"
                     onClick={handleDisconnect}
-                    className="mt-3 inline-flex h-9 w-full items-center justify-center gap-2 rounded-[2px] border border-purple-900/15 bg-white/80 px-3 text-xs font-medium text-[#1F1D2B] transition-colors hover:border-rose-400 hover:text-rose-700"
+                    className="mt-3 inline-flex h-9 w-full items-center justify-center gap-2 rounded-md border border-[#292930] bg-[#17171E] px-3 text-xs font-medium text-[#F4F4F5] transition-colors hover:border-[#D51D45] hover:bg-[#1B1B23]"
                   >
                     <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>Disconnect Xtream Session</span>
@@ -386,9 +386,9 @@ export function PlaylistImporter({
                 </div>
               )}
 
-              <div className="flex items-start gap-2.5 border border-purple-900/10 bg-white/60 p-3 text-xs leading-relaxed text-[#6E6B7B]">
+              <div className="flex items-start gap-2.5 rounded-md border border-[#292930] bg-[#17171E]/85 p-3 text-xs leading-relaxed text-[#A1A1AA]">
                 <ShieldCheck
-                  className="mt-0.5 h-4 w-4 shrink-0 text-[#7C69EF]"
+                  className="mt-0.5 h-4 w-4 shrink-0 text-[#D51D45]"
                   aria-hidden="true"
                 />
                 <span>
@@ -400,7 +400,7 @@ export function PlaylistImporter({
                 <div>
                   <label
                     htmlFor="xtream-server-input"
-                    className="block text-xs font-medium text-[#1F1D2B]"
+                    className="block text-xs font-medium text-[#F4F4F5]"
                   >
                     Server URL
                   </label>
@@ -410,14 +410,14 @@ export function PlaylistImporter({
                     value={serverUrl}
                     onChange={(e) => setServerUrl(e.target.value)}
                     placeholder="https://provider.example.com:8443"
-                    className="mt-1.5 h-10 w-full rounded-[2px] border border-purple-900/15 bg-white/75 px-3 text-sm text-[#1F1D2B] placeholder:text-[#6E6B7B]/60 focus:border-[#7C69EF] focus:outline-none"
+                    className="mt-1.5 h-10 w-full rounded-md border border-[#292930] bg-[#17171E] px-3 text-sm text-[#F4F4F5] placeholder:text-[#71717A] focus:border-[#D51D45] focus:outline-none"
                   />
                 </div>
 
                 <div>
                   <label
                     htmlFor="xtream-user-input"
-                    className="block text-xs font-medium text-[#1F1D2B]"
+                    className="block text-xs font-medium text-[#F4F4F5]"
                   >
                     Username
                   </label>
@@ -428,14 +428,14 @@ export function PlaylistImporter({
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
                     placeholder="Account username"
-                    className="mt-1.5 h-10 w-full rounded-[2px] border border-purple-900/15 bg-white/75 px-3 text-sm text-[#1F1D2B] placeholder:text-[#6E6B7B]/60 focus:border-[#7C69EF] focus:outline-none"
+                    className="mt-1.5 h-10 w-full rounded-md border border-[#292930] bg-[#17171E] px-3 text-sm text-[#F4F4F5] placeholder:text-[#71717A] focus:border-[#D51D45] focus:outline-none"
                   />
                 </div>
 
                 <div>
                   <label
                     htmlFor="xtream-pass-input"
-                    className="block text-xs font-medium text-[#1F1D2B]"
+                    className="block text-xs font-medium text-[#F4F4F5]"
                   >
                     Password
                   </label>
@@ -446,14 +446,14 @@ export function PlaylistImporter({
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="Account password"
-                    className="mt-1.5 h-10 w-full rounded-[2px] border border-purple-900/15 bg-white/75 px-3 text-sm text-[#1F1D2B] placeholder:text-[#6E6B7B]/60 focus:border-[#7C69EF] focus:outline-none"
+                    className="mt-1.5 h-10 w-full rounded-md border border-[#292930] bg-[#17171E] px-3 text-sm text-[#F4F4F5] placeholder:text-[#71717A] focus:border-[#D51D45] focus:outline-none"
                   />
                 </div>
 
                 <button
                   type="submit"
                   disabled={isSubmitting}
-                  className="mt-2 inline-flex h-10 w-full items-center justify-center gap-2 rounded-[2px] bg-[#7C69EF] px-4 text-xs font-medium tracking-wide text-white transition-colors duration-200 hover:bg-[#6B8AFD] disabled:cursor-not-allowed disabled:opacity-60"
+                  className="mt-2 inline-flex h-10 w-full items-center justify-center gap-2 rounded-md bg-[#D51D45] px-4 text-xs font-semibold tracking-wide text-white transition-colors duration-200 hover:bg-[#F02D58] disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   {isSubmitting ? (
                     <>
@@ -472,7 +472,7 @@ export function PlaylistImporter({
           {errorMsg && (
             <div
               role="alert"
-              className="mt-5 border border-rose-500/25 bg-rose-50/70 px-3.5 py-2.5 text-xs leading-relaxed text-rose-900"
+              className="mt-5 rounded-md border border-[#D51D45]/45 bg-[#D51D45]/10 px-3.5 py-2.5 text-xs leading-relaxed text-[#FCA5A5]"
             >
               {errorMsg}
             </div>
@@ -481,39 +481,39 @@ export function PlaylistImporter({
           {successMsg && (
             <div
               role="status"
-              className="mt-5 border border-[#7C69EF]/30 bg-[#EDE6FA]/60 px-3.5 py-2.5 text-xs leading-relaxed text-[#1F1D2B]"
+              className="mt-5 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2.5 text-xs leading-relaxed text-emerald-200"
             >
               {successMsg}
             </div>
           )}
 
           {/* Saved M3U Playlists List (Persisted in localStorage) */}
-          <div className="mt-8 border-t border-purple-900/10 pt-6">
+          <div className="mt-8 border-t border-[#292930] pt-6">
             <div className="flex items-baseline justify-between">
-              <h3 className="font-display text-xs font-semibold tracking-tight text-[#1F1D2B]">
+              <h3 className="font-display text-xs font-semibold tracking-tight text-[#F4F4F5]">
                 Saved M3U Playlists
               </h3>
-              <span className="font-mono text-[11px] tabular-nums text-[#6E6B7B]">
+              <span className="font-mono text-[11px] tabular-nums text-[#71717A]">
                 {savedM3uPlaylists.length} stored locally
               </span>
             </div>
 
             {savedM3uPlaylists.length === 0 ? (
-              <p className="mt-3 text-xs leading-relaxed text-[#6E6B7B]">
+              <p className="mt-3 text-xs leading-relaxed text-[#71717A]">
                 Imported M3U playlists are saved in your browser storage and appear under the Custom directory tab.
               </p>
             ) : (
-              <ul className="mt-3 divide-y divide-purple-900/10 border-t border-purple-900/10">
+              <ul className="mt-3 divide-y divide-[#292930]/80 border-t border-[#292930]/80">
                 {savedM3uPlaylists.map((pl) => (
                   <li
                     key={pl.id}
                     className="flex items-center justify-between gap-3 py-3"
                   >
                     <div className="min-w-0">
-                      <p className="truncate text-sm font-medium text-[#1F1D2B]">
+                      <p className="truncate text-sm font-medium text-[#F4F4F5]">
                         {pl.name}
                       </p>
-                      <p className="mt-0.5 font-mono text-[11px] tabular-nums text-[#6E6B7B]">
+                      <p className="mt-0.5 font-mono text-[11px] tabular-nums text-[#71717A]">
                         M3U · {pl.channelCount} channels
                       </p>
                     </div>
@@ -521,7 +521,7 @@ export function PlaylistImporter({
                       type="button"
                       onClick={() => onRemoveM3uPlaylist(pl.id)}
                       aria-label={`Remove playlist ${pl.name}`}
-                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[2px] text-[#6E6B7B] transition-colors hover:bg-rose-50 hover:text-rose-600"
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-[#71717A] transition-colors hover:bg-[#D51D45]/15 hover:text-[#D51D45]"
                     >
                       <Trash2 className="h-4 w-4" aria-hidden="true" />
                     </button>
@@ -532,12 +532,12 @@ export function PlaylistImporter({
           </div>
 
           {/* HLS CORS Relay Status & Optional External Cloudflare Worker URL */}
-          <div className="mt-8 border-t border-purple-900/10 pt-6">
+          <div className="mt-8 border-t border-[#292930] pt-6">
             <div className="flex items-baseline justify-between gap-2">
-              <h3 className="font-display text-xs font-semibold tracking-tight text-[#1F1D2B]">
+              <h3 className="font-display text-xs font-semibold tracking-tight text-[#F4F4F5]">
                 HLS CORS Relay
               </h3>
-              <span className="font-mono text-[11px] text-[#5B48D1]">
+              <span className="font-mono text-[11px] text-[#D51D45]">
                 {relayKind === 'cloudflare-worker'
                   ? 'Cloudflare Worker Active'
                   : relayKind === 'built-in-server'
@@ -545,11 +545,11 @@ export function PlaylistImporter({
                     : 'Not Configured'}
               </span>
             </div>
-            <p className="mt-2 text-xs leading-relaxed text-[#6E6B7B]">
+            <p className="mt-2 text-xs leading-relaxed text-[#A1A1AA]">
               {relayKind === 'cloudflare-worker' && proxyBaseUrl ? (
                 <>
                   CORS-restricted and HTTP streams are relayed via{' '}
-                  <span className="font-mono text-[#1F1D2B]">
+                  <span className="font-mono text-[#F4F4F5]">
                     {(() => {
                       try {
                         return new URL(proxyBaseUrl).hostname;
@@ -562,12 +562,13 @@ export function PlaylistImporter({
                 </>
               ) : relayKind === 'built-in-server' ? (
                 <>
-                  The built-in same-origin HLS CORS relay is active automatically, fixing browser CORS blocks (including Pluto TV / <span className="font-mono text-[#1F1D2B]">jmp2.uk</span> and HTTP streams) out of the box. Optionally enter your own Cloudflare Worker URL below when hosting statically on Netlify.
+                  The built-in same-origin HLS CORS relay is active automatically, fixing browser CORS blocks (including Pluto TV /{' '}
+                  <span className="font-mono text-[#F4F4F5]">jmp2.uk</span> and HTTP streams) out of the box. Optionally enter your own Cloudflare Worker URL below when hosting statically on Netlify.
                 </>
               ) : (
                 <>
                   Enter a deployed Cloudflare Worker URL below (or set{' '}
-                  <span className="font-mono text-[#1F1D2B]">VITE_HLS_PROXY_URL</span>) to relay CORS-blocked and HTTP streams at $0 Netlify cost.
+                  <span className="font-mono text-[#F4F4F5]">VITE_HLS_PROXY_URL</span>) to relay CORS-blocked and HTTP streams at $0 Netlify cost.
                 </>
               )}
             </p>
@@ -600,17 +601,17 @@ export function PlaylistImporter({
                   setWorkerSaveFeedback(null);
                 }}
                 placeholder="https://your-worker.workers.dev (optional)"
-                className="h-9 min-w-0 flex-1 rounded-[2px] border border-purple-900/15 bg-white/75 px-2.5 text-xs text-[#1F1D2B] placeholder:text-[#6E6B7B]/60 focus:border-[#7C69EF] focus:outline-none"
+                className="h-9 min-w-0 flex-1 rounded-md border border-[#292930] bg-[#17171E] px-2.5 text-xs text-[#F4F4F5] placeholder:text-[#71717A] focus:border-[#D51D45] focus:outline-none"
               />
               <button
                 type="submit"
-                className="h-9 shrink-0 rounded-[2px] border border-purple-900/15 bg-white/80 px-3 text-xs font-medium text-[#1F1D2B] transition-colors hover:border-[#7C69EF] hover:text-[#7C69EF]"
+                className="h-9 shrink-0 rounded-md border border-[#292930] bg-[#17171E] px-3 text-xs font-medium text-[#F4F4F5] transition-colors hover:border-[#D51D45] hover:bg-[#1B1B23]"
               >
                 Save
               </button>
             </form>
             {workerSaveFeedback && (
-              <p className="mt-1.5 text-[11px] text-[#5B48D1]">
+              <p className="mt-1.5 text-[11px] text-[#A1A1AA]">
                 {workerSaveFeedback}
               </p>
             )}

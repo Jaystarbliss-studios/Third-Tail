@@ -1,4 +1,15 @@
-import type { Channel, DirectoryCategory, SavedPlaylist } from '../types/channel';
+import type {
+  Channel,
+  ChannelSortOrder,
+  DirectoryCategory,
+  SavedPlaylist,
+} from '../types/channel';
+import {
+  formatChannelNumber,
+  resolveChannelCountry,
+  resolveChannelLanguage,
+  sortChannels,
+} from './channelGuide';
 
 export const DIRECTORY_CATEGORIES: DirectoryCategory[] = [
   'Featured',
@@ -21,7 +32,7 @@ export const STORAGE_KEYS = {
 } as const;
 
 /**
- * Filters a list of channels by search query and optional favorites view.
+ * Filters and sorts a list of channels by search query, language, country, category, and favorites view.
  */
 export function filterChannels(params: {
   channels: Channel[];
@@ -29,6 +40,12 @@ export function filterChannels(params: {
   category: DirectoryCategory;
   query: string;
   favoriteIds: Set<string>;
+  /** Optional language filter ('ALL' or canonical language name like 'English', 'German') */
+  language?: string;
+  /** Optional country filter ('ALL' or canonical country name like 'Germany', 'Qatar') */
+  country?: string;
+  /** Optional sort order */
+  sortBy?: ChannelSortOrder;
   /** When true, `channels` is already scoped to the active dynamic category feed */
   preScopedCategory?: boolean;
 }): Channel[] {
@@ -38,11 +55,14 @@ export function filterChannels(params: {
     category,
     query,
     favoriteIds,
+    language = 'ALL',
+    country = 'ALL',
+    sortBy = 'number',
     preScopedCategory = false,
   } = params;
   const normalizedQuery = query.trim().toLowerCase();
 
-  return channels.filter((channel) => {
+  const filtered = channels.filter((channel) => {
     if (view === 'favorites' && !favoriteIds.has(channel.id)) {
       return false;
     }
@@ -61,9 +81,21 @@ export function filterChannels(params: {
       }
     }
 
+    const resolvedLang = resolveChannelLanguage(channel);
+    if (language && language !== 'ALL' && resolvedLang !== language) {
+      return false;
+    }
+
+    const resolvedCountry = resolveChannelCountry(channel);
+    if (country && country !== 'ALL' && resolvedCountry !== country) {
+      return false;
+    }
+
     if (normalizedQuery) {
       const haystack = [
+        formatChannelNumber(channel.channelNumber),
         channel.name,
+        resolvedLang,
         channel.category,
         channel.sourceType,
         channel.network ?? '',
@@ -80,6 +112,8 @@ export function filterChannels(params: {
 
     return true;
   });
+
+  return sortChannels(filtered, sortBy);
 }
 
 /**

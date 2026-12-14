@@ -1,4 +1,5 @@
 import type { Channel, ChannelCategory } from '../types/channel';
+import { resolveChannelLanguage } from './channelGuide';
 import { extractCountryCode, resolveCountryName } from './iptvFeeds';
 import { sanitizeMediaUrl } from './urlSecurity';
 
@@ -99,6 +100,7 @@ export function parseM3U(
     groupTitle?: string;
     tvgId?: string;
     tvgCountry?: string;
+    tvgLanguage?: string;
     streamReferer?: string;
     streamUserAgent?: string;
   } | null = null;
@@ -114,6 +116,7 @@ export function parseM3U(
         commaIndex !== -1 ? line.slice(commaIndex + 1).trim() : '';
       const tvgId = extractExtinfAttr(line, 'tvg-id');
       const tvgCountry = extractExtinfAttr(line, 'tvg-country');
+      const tvgLanguage = extractExtinfAttr(line, 'tvg-language');
       const tvgName = extractExtinfAttr(line, 'tvg-name');
       const logoUrl = sanitizeMediaUrl(extractExtinfAttr(line, 'tvg-logo'));
       const groupTitle = extractExtinfAttr(line, 'group-title');
@@ -126,6 +129,7 @@ export function parseM3U(
         groupTitle,
         tvgId: tvgId || undefined,
         tvgCountry: tvgCountry || undefined,
+        tvgLanguage: tvgLanguage || undefined,
         streamReferer: inlineReferer,
         streamUserAgent: inlineUa,
       };
@@ -170,11 +174,19 @@ export function parseM3U(
       pendingMeta?.tvgCountry,
     );
     const countryName = resolveCountryName(countryCode);
+    const language = resolveChannelLanguage({
+      language: pendingMeta?.tvgLanguage,
+      name,
+      tvgId: pendingMeta?.tvgId,
+      network: groupTitle,
+      countryCode,
+    });
 
     channels.push({
       id: makeStableChannelId(playlistId, channels.length + 1, name),
       name,
       category,
+      language,
       sourceType: 'Live HLS',
       groupTitle: groupTitle || 'Imported M3U',
       network: groupTitle || 'Custom Playlist',

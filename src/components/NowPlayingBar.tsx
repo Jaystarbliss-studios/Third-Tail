@@ -7,17 +7,22 @@ import {
 } from '../lib/epgParser';
 
 interface NowPlayingBarProps {
+  variant?: 'default' | 'watch';
   epgEntry?: EpgEntry;
   isLoading?: boolean;
 }
 
 /**
- * Minimalist editorial "Now Playing & Up Next" bar rendered directly beneath HybridPlayer.
- * - Left: NOW PLAYING micro-label + current show title (or "Live Broadcast" fallback)
+ * Minimalist dark-cinema "Now Playing & Up Next" bar rendered directly beneath HybridPlayer.
+ * - Left: NOW PLAYING crimson micro-label + current show title (or "Live Broadcast" fallback)
  * - Right: Muted "UP NEXT · HH:MM — [Next Show Title]" when available
- * - Bottom: Razor-thin (h-[2px]) soft purple progress bar (#7C69EF on #EDE6FA) updating every 30s
+ * - Bottom: Razor-thin (h-[2px]) crimson progress bar (#D51D45 on #292930) updating every 30s
  */
-export function NowPlayingBar({ epgEntry, isLoading = false }: NowPlayingBarProps) {
+export function NowPlayingBar({
+  variant = 'default',
+  epgEntry,
+  isLoading = false,
+}: NowPlayingBarProps) {
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   useEffect(() => {
@@ -39,25 +44,33 @@ export function NowPlayingBar({ epgEntry, isLoading = false }: NowPlayingBarProp
     <section
       aria-label="Program guide now playing"
       data-testid="now-playing-bar"
-      className="mx-auto w-full max-w-6xl px-4 pt-3 sm:px-6 lg:px-8"
+      className={
+        variant === 'watch'
+          ? 'w-full pt-3.5'
+          : 'mx-auto w-full max-w-7xl px-4 pt-3.5 sm:px-6 lg:px-10'
+      }
     >
-      <div className="mx-auto max-w-[900px] border-b border-purple-900/10 pb-3.5">
+      <div
+        className={`${
+          variant === 'watch' ? 'w-full' : 'mx-auto max-w-5xl'
+        } border-b border-[#292930] pb-4`}
+      >
         <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-baseline sm:gap-6">
           {/* Left: NOW PLAYING micro-label + current show title */}
           <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
-            <span className="font-mono shrink-0 text-[10px] font-medium uppercase tracking-[0.18em] text-[#7C69EF]">
+            <span className="font-mono shrink-0 text-[10px] font-medium uppercase tracking-[0.18em] text-[#D51D45]">
               Now Playing
             </span>
             <span
               data-testid="now-playing-title"
-              className="font-display truncate text-sm font-medium text-[#1F1D2B]"
+              className="font-display truncate text-sm font-semibold text-[#F4F4F5]"
             >
               {isLoading
                 ? 'Checking schedule...'
                 : nowProgram?.title || 'Live Broadcast'}
             </span>
             {nowProgram && (
-              <span className="font-mono shrink-0 text-[11px] tabular-nums text-[#6E6B7B]">
+              <span className="font-mono shrink-0 text-[11px] tabular-nums text-[#71717A]">
                 {formatEpgTimeRange(nowProgram.start, nowProgram.end)}
               </span>
             )}
@@ -67,9 +80,9 @@ export function NowPlayingBar({ epgEntry, isLoading = false }: NowPlayingBarProp
           {nextProgram && (
             <p
               data-testid="up-next-title"
-              className="truncate text-xs text-[#6E6B7B] sm:max-w-[46%] sm:text-right"
+              className="truncate text-xs text-[#A1A1AA] sm:max-w-[46%] sm:text-right"
             >
-              <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#6E6B7B]/85">
+              <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#71717A]">
                 Up Next · {formatEpgStartTime(nextProgram.start)}
               </span>{' '}
               — {nextProgram.title}
@@ -77,18 +90,18 @@ export function NowPlayingBar({ epgEntry, isLoading = false }: NowPlayingBarProp
           )}
         </div>
 
-        {/* Center/Bottom: Razor-thin h-[2px] soft purple progress bar (#7C69EF on #EDE6FA) */}
+        {/* Center/Bottom: Razor-thin h-[2px] crimson progress bar (#D51D45 on #292930) */}
         <div
           role={nowProgram ? 'progressbar' : undefined}
           aria-valuenow={nowProgram ? progressPercent : undefined}
           aria-valuemin={nowProgram ? 0 : undefined}
           aria-valuemax={nowProgram ? 100 : undefined}
           aria-label={nowProgram ? 'Current program progress' : undefined}
-          className="mt-2.5 h-[2px] w-full overflow-hidden bg-[#EDE6FA]"
+          className="mt-2.5 h-[2px] w-full overflow-hidden rounded-full bg-[#292930]"
         >
           <div
             data-testid="now-playing-progress"
-            className="h-full bg-[#7C69EF] transition-[width] duration-700 ease-out"
+            className="h-full bg-[#D51D45] transition-[width] duration-700 ease-out"
             style={{ width: `${nowProgram ? progressPercent : 0}%` }}
           />
         </div>
