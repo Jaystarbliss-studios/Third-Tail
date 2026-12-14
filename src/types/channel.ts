@@ -47,8 +47,10 @@ export interface Channel {
   network?: string;
   /** Direct browser-playable HLS (.m3u8) stream URL */
   streamUrl?: string;
-  /** Optional Referer hint forwarded to Cloudflare Worker when relaying */
+  /** Optional Referer hint from #EXTVLCOPT:http-referrer forwarded by the CORS relay */
   streamReferer?: string;
+  /** Optional User-Agent hint from #EXTVLCOPT:http-user-agent forwarded by the CORS relay */
+  streamUserAgent?: string;
   /** Strongly typed YouTube fallback or official channel link */
   fallback?: FallbackSource;
   /** Optional external channel logo (e.g. from M3U tvg-logo or Xtream stream_icon) */
@@ -101,6 +103,40 @@ export interface SavedPlaylist {
   importedAt: string;
   channelCount: number;
 }
+
+export type FailureStage =
+  | 'initial-load'
+  | 'manifest-parsed-awaiting-media'
+  | 'post-start-playback';
+
+export type FailureResource = 'manifest' | 'segment' | 'media' | 'unknown';
+
+export type FailureCategory =
+  | 'cors'
+  | 'mixed-content'
+  | 'access-restricted'
+  | 'expired-or-offline'
+  | 'network-timeout'
+  | 'network-error'
+  | 'media-decode'
+  | 'unsupported'
+  | 'unknown';
+
+export interface StreamFailureDiagnostic {
+  channelId: string;
+  channelName: string;
+  playerMode: PlayerSourceMode;
+  failureStage: FailureStage;
+  hlsErrorType: string;
+  hlsErrorDetail: string;
+  httpStatus?: number;
+  resource: FailureResource;
+  category: FailureCategory;
+  summary: string;
+  timestamp: string;
+}
+
+export type ProxyRelayKind = 'none' | 'built-in-server' | 'cloudflare-worker';
 
 export interface XtreamMemorySession {
   serverUrl: string;

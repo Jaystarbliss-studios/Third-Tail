@@ -91,6 +91,8 @@ const REGION_DISPLAY_NAMES =
 
 /**
  * Normalizes a 2-letter ISO region code (mapping common IPTV alias `UK` -> `GB`).
+ * Note: Used strictly for channel origin / broadcaster country metadata,
+ * NOT as a list of verified permitted viewing territories.
  */
 export function normalizeCountryCode(raw?: string | null): string | undefined {
   if (!raw || typeof raw !== 'string') return undefined;
@@ -100,8 +102,10 @@ export function normalizeCountryCode(raw?: string | null): string | undefined {
 }
 
 /**
- * Extracts a 2-letter ISO country code from `tvg-country` or `tvg-id`
+ * Extracts a 2-letter ISO channel-origin country code from `tvg-country` or `tvg-id`
  * (matching `/\.([a-z]{2})(?:@|$)/i`, e.g. `.us`, `.uk`, `.ca`, `.de`, `.fr`, `.au`, `.jp`).
+ * This identifies broadcaster/channel origin metadata only — it does NOT establish
+ * which viewer territories are authorized to play the stream.
  */
 export function extractCountryCode(
   tvgId?: string | null,
@@ -122,6 +126,9 @@ export function extractCountryCode(
 
   return undefined;
 }
+
+/** Alias making channel-origin semantics explicit. */
+export const extractOriginCountryCode = extractCountryCode;
 
 /**
  * Converts a 2-letter ISO country code into an English display name via Intl.DisplayNames,
@@ -145,6 +152,9 @@ export function resolveCountryName(countryCode?: string | null): string {
   return 'Unknown Region';
 }
 
+export const GEO_RESTRICTION_WARNING_NOTE =
+  'Flagged [Geo-blocked] in iptv-org metadata. Channel origin country does not verify permitted viewer territories.';
+
 export interface SplitCategoryFeedResult {
   channels: Channel[];
   geoRestrictedChannels: Channel[];
@@ -154,8 +164,10 @@ export interface SplitCategoryFeedResult {
  * Splits parsed iptv-org category channels into globally playable `channels`
  * and `geoRestrictedChannels`:
  * - Skips `[Not 24/7]` and broken/local entries.
- * - Tags `[Geo-blocked]` streams with `isGeoRestricted: true` and cleans `[Geo-blocked]` from the display name.
- * - Extracts `countryCode` and `countryName` from `tvgId` / existing metadata.
+ * - Preserves `[Geo-blocked]` as an explicit warning (`isGeoRestricted: true` + `geoRestrictionNote`)
+ *   and removes the raw `[Geo-blocked]` suffix from display names.
+ * - Populates channel origin metadata (`originCountryCode`, `originCountryName`, `broadcastRegion`)
+ *   without inferring permitted viewing territories.
  * - Deduplicates by stream URL, prioritizes HTTPS ahead of HTTP, and caps each bucket at `limit`.
  */
 export function curateCategoryFeedChannelsSplit(
@@ -195,11 +207,14 @@ export function curateCategoryFeedChannelsSplit(
 
     const isGeoRestricted = Boolean(ch.isGeoRestricted || isGeoBlockedChannel(rawName));
     const cleanName = stripGeoBlockedLabel(rawName) || rawName;
-    const countryCode = ch.countryCode || extractCountryCode(ch.tvgId);
-    const countryName =
-      ch.countryName && ch.countryName !== 'Unknown Region'
-        ? ch.countryName
-        : resolveCountryName(countryCode);
+    const originCountryCode =
+      ch.originCountryCode || ch.countryCode || extractCountryCode(ch.tvgId);
+    const originCountryName =
+      ch.originCountryName && ch.originCountryName !== 'Unknown Region'
+        ? ch.originCountryName
+        : ch.countryName && ch.countryName !== 'Unknown Region'
+          ? ch.countryName
+          : resolveCountryName(originCountryCode);
 
     const normalized: Channel = {
       ...ch,
@@ -207,10 +222,14 @@ export function curateCategoryFeedChannelsSplit(
       category: targetCategory,
       sourceType: 'Live HLS',
       network: ch.groupTitle || `IPTV-Org · ${targetCategory}`,
+      broadcastRegion: ch.broadcastRegion || ch.groupTitle || targetCategory,
       tvgId: ch.tvgId,
       isGeoRestricted,
-      countryCode,
-      countryName,
+      geoRestrictionNote: isGeoRestricted ? GEO_RESTRICTION_WARNING_NOTE : undefined,
+      countryCode: originCountryCode,
+      originCountryCode,
+      countryName: originCountryName,
+      originCountryName,
     };
 
     const isHttps = lowerUrl.startsWith('https://');
@@ -250,8 +269,8 @@ export interface CountryFilterBucket {
 }
 
 /**
- * Aggregates unique countries in `geoRestrictedChannels`, sorted by descending channel count
- * (with `'Unknown Region'` placed last).
+ * Aggregates unique channel origin countries in `geoRestrictedChannels`,
+ * sorted by descending channel count (with `'Unknown Region'` placed last).
  */
 export function buildCountryFilterBuckets(
   channels: Channel[],
@@ -259,14 +278,14 @@ export function buildCountryFilterBuckets(
   const map = new Map<string, CountryFilterBucket>();
 
   for (const ch of channels) {
-    const name = ch.countryName || 'Unknown Region';
+    const name = ch.originCountryName || ch.countryName || 'Unknown Region';
     const existing = map.get(name);
     if (existing) {
       existing.count += 1;
     } else {
       map.set(name, {
         countryName: name,
-        countryCode: ch.countryCode,
+        countryCode: ch.originCountryCode || ch.countryCode,
         count: 1,
       });
     }

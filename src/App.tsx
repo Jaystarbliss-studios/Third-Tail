@@ -30,12 +30,18 @@ import {
   type DynamicFeedKey,
 } from './lib/iptvFeeds';
 import { lookupEpgForChannel } from './lib/epgParser';
-import { getConfiguredProxyUrl } from './lib/proxyConfig';
+import {
+  CUSTOM_PROXY_STORAGE_KEY,
+  SAME_ORIGIN_HLS_RELAY_PATH,
+  getConfiguredProxyUrl,
+  normalizeProxyBaseUrl,
+} from './lib/proxyConfig';
 import type {
   Channel,
   DirectoryCategory,
   EpgEntry,
   EpgProgramMap,
+  ProxyRelayKind,
   SavedPlaylist,
   XtreamMemorySession,
 } from './types/channel';
@@ -46,7 +52,63 @@ interface DynamicFeedBucket {
 }
 
 export default function App() {
-  const proxyBaseUrl = useMemo(() => getConfiguredProxyUrl(), []);
+  const envProxyUrl = useMemo(() => getConfiguredProxyUrl(), []);
+  const [customProxyUrl, setCustomProxyUrl] = useState<string | null>(() => {
+    const raw = safeReadStorage<string | null>(CUSTOM_PROXY_STORAGE_KEY, null);
+    return normalizeProxyBaseUrl(raw);
+  });
+  // Optimistically enable same-origin /api/hls-proxy until /api/hls-proxy/status verifies availability
+  const [serverRelayAvailable, setServerRelayAvailable] = useState<boolean>(true);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/hls-proxy/status', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled) {
+          setServerRelayAvailable(Boolean(data?.available));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setServerRelayAvailable(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const externalWorkerUrl = customProxyUrl || envProxyUrl;
+  const proxyBaseUrl: string | null = externalWorkerUrl
+    ? externalWorkerUrl
+    : serverRelayAvailable
+      ? SAME_ORIGIN_HLS_RELAY_PATH
+      : null;
+  const relayKind: ProxyRelayKind = externalWorkerUrl
+    ? 'cloudflare-worker'
+    : serverRelayAvailable
+      ? 'built-in-server'
+      : 'none';
+
+  const handleSaveCustomProxyUrl = useCallback((rawUrl: string) => {
+    const trimmed = rawUrl.trim();
+    if (!trimmed) {
+      setCustomProxyUrl(null);
+      safeWriteStorage(CUSTOM_PROXY_STORAGE_KEY, null);
+      return { ok: true as const, normalized: null };
+    }
+    const normalized = normalizeProxyBaseUrl(trimmed);
+    if (!normalized || normalized.startsWith('/')) {
+      return {
+        ok: false as const,
+        error: 'Enter a valid https:// Cloudflare Worker URL (e.g. https://your-worker.workers.dev).',
+      };
+    }
+    setCustomProxyUrl(normalized);
+    safeWriteStorage(CUSTOM_PROXY_STORAGE_KEY, normalized);
+    return { ok: true as const, normalized };
+  }, []);
 
   const [navSection, setNavSection] = useState<NavSection>('discover');
   const [selectedCategory, setSelectedCategory] =
@@ -57,12 +119,12 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [importerOpen, setImporterOpen] = useState(false);
 
-  // Active VPN / IP region detection via Cloudflare Worker GET /region
+  // Active VPN / IP region detection via external Cloudflare Worker GET /region
   const [detectedRegion, setDetectedRegion] = useState<DetectedVpnRegionState>({
     code: null,
     name: null,
     loading: false,
-    configured: Boolean(proxyBaseUrl),
+    configured: Boolean(externalWorkerUrl),
     error: null,
   });
 
@@ -109,7 +171,7 @@ export default function App() {
   const [isLoadingXtreamEpg, setIsLoadingXtreamEpg] = useState(false);
 
   const detectVpnRegion = useCallback(async () => {
-    if (!proxyBaseUrl) {
+    if (!externalWorkerUrl) {
       setDetectedRegion({
         code: null,
         name: null,
@@ -128,7 +190,7 @@ export default function App() {
     }));
 
     try {
-      const res = await fetch(`${proxyBaseUrl}/region`, {
+      const res = await fetch(`${externalWorkerUrl}/region`, {
         method: 'GET',
         cache: 'no-store',
       });
@@ -155,7 +217,7 @@ export default function App() {
         error: 'Unable to detect region',
       });
     }
-  }, [proxyBaseUrl]);
+  }, [externalWorkerUrl]);
 
   // Auto-detect active VPN / IP region whenever entering VPN / Region-Locked mode
   useEffect(() => {
@@ -588,6 +650,7 @@ export default function App() {
         <HybridPlayer
           channel={activeChannel}
           proxyBaseUrl={proxyBaseUrl}
+          relayKind={relayKind}
           isFavorite={favoriteIds.has(activeChannel.id)}
           hasNextChannel={visibleChannels.length > 1 || BUILTIN_CHANNELS.length > 1}
           shortcutsDisabled={importerOpen}
@@ -696,7 +759,11 @@ export default function App() {
             THIRD TAIL
           </span>
           <span>
-            3-stage HLS engine · External Cloudflare relay ready · Zero server video proxy
+            {relayKind === 'cloudflare-worker'
+              ? '3-stage HLS engine · Cloudflare Worker CORS relay active'
+              : relayKind === 'built-in-server'
+                ? '3-stage HLS engine · Built-in CORS relay active · Cloudflare Worker ready'
+                : '3-stage HLS engine · External Cloudflare relay ready'}
           </span>
         </div>
       </footer>
@@ -704,9 +771,12 @@ export default function App() {
       <PlaylistImporter
         isOpen={importerOpen}
         proxyBaseUrl={proxyBaseUrl}
+        relayKind={relayKind}
+        customProxyUrl={customProxyUrl}
         savedM3uPlaylists={savedM3uPlaylists}
         xtreamSession={xtreamSession}
         onClose={() => setImporterOpen(false)}
+        onSaveCustomProxyUrl={handleSaveCustomProxyUrl}
         onM3uImportSuccess={handleM3uImportSuccess}
         onXtreamConnected={handleXtreamConnected}
         onDisconnectXtream={handleDisconnectXtream}

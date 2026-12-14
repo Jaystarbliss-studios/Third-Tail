@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Loader2, LogOut, ShieldCheck, Sparkles, Trash2, X } from 'lucide-react';
 import type {
   Channel,
+  ProxyRelayKind,
   SavedPlaylist,
   XtreamMemorySession,
 } from '../types/channel';
@@ -12,9 +13,14 @@ type ImporterTab = 'm3u' | 'xtream';
 interface PlaylistImporterProps {
   isOpen: boolean;
   proxyBaseUrl: string | null;
+  relayKind: ProxyRelayKind;
+  customProxyUrl: string | null;
   savedM3uPlaylists: SavedPlaylist[];
   xtreamSession: XtreamMemorySession | null;
   onClose: () => void;
+  onSaveCustomProxyUrl: (
+    rawUrl: string,
+  ) => { ok: true; normalized: string | null } | { ok: false; error: string };
   onM3uImportSuccess: (playlist: SavedPlaylist, channels: Channel[]) => void;
   onXtreamConnected: (session: XtreamMemorySession) => void;
   onDisconnectXtream: () => void;
@@ -24,15 +30,22 @@ interface PlaylistImporterProps {
 export function PlaylistImporter({
   isOpen,
   proxyBaseUrl,
+  relayKind,
+  customProxyUrl,
   savedM3uPlaylists,
   xtreamSession,
   onClose,
+  onSaveCustomProxyUrl,
   onM3uImportSuccess,
   onXtreamConnected,
   onDisconnectXtream,
   onRemoveM3uPlaylist,
 }: PlaylistImporterProps) {
   const [activeTab, setActiveTab] = useState<ImporterTab>('m3u');
+  const [workerUrlDraft, setWorkerUrlDraft] = useState(customProxyUrl ?? '');
+  const [workerSaveFeedback, setWorkerSaveFeedback] = useState<string | null>(
+    null,
+  );
 
   // M3U form state
   const [m3uUrl, setM3uUrl] = useState('');
@@ -518,35 +531,87 @@ export function PlaylistImporter({
             )}
           </div>
 
-          {/* Cloudflare Worker HLS CORS Relay Note */}
+          {/* HLS CORS Relay Status & Optional External Cloudflare Worker URL */}
           <div className="mt-8 border-t border-purple-900/10 pt-6">
             <div className="flex items-baseline justify-between gap-2">
               <h3 className="font-display text-xs font-semibold tracking-tight text-[#1F1D2B]">
                 HLS CORS Relay
               </h3>
-              <span className="font-mono text-[11px] text-[#6E6B7B]">
-                {proxyBaseUrl ? 'Active' : 'Optional'}
+              <span className="font-mono text-[11px] text-[#5B48D1]">
+                {relayKind === 'cloudflare-worker'
+                  ? 'Cloudflare Worker Active'
+                  : relayKind === 'built-in-server'
+                    ? 'Built-in Relay Active'
+                    : 'Not Configured'}
               </span>
             </div>
-            {proxyBaseUrl ? (
-              <p className="mt-2 text-xs leading-relaxed text-[#6E6B7B]">
-                Stage 2 automatic CORS and HTTP-to-HTTPS stream relay is enabled via{' '}
-                <span className="font-mono text-[#1F1D2B]">
-                  {(() => {
-                    try {
-                      return new URL(proxyBaseUrl).hostname;
-                    } catch {
-                      return proxyBaseUrl;
-                    }
-                  })()}
-                </span>
-                .
-              </p>
-            ) : (
-              <p className="mt-2 text-xs leading-relaxed text-[#6E6B7B]">
-                Deploy the included Cloudflare Worker relay and configure{' '}
-                <span className="font-mono text-[#1F1D2B]">NEXT_PUBLIC_HLS_PROXY_URL</span>{' '}
-                to automatically bypass broadcaster CORS restrictions and mixed-content HTTP streams at zero hosting cost.
+            <p className="mt-2 text-xs leading-relaxed text-[#6E6B7B]">
+              {relayKind === 'cloudflare-worker' && proxyBaseUrl ? (
+                <>
+                  CORS-restricted and HTTP streams are relayed via{' '}
+                  <span className="font-mono text-[#1F1D2B]">
+                    {(() => {
+                      try {
+                        return new URL(proxyBaseUrl).hostname;
+                      } catch {
+                        return proxyBaseUrl;
+                      }
+                    })()}
+                  </span>
+                  .
+                </>
+              ) : relayKind === 'built-in-server' ? (
+                <>
+                  The built-in same-origin HLS CORS relay is active automatically, fixing browser CORS blocks (including Pluto TV / <span className="font-mono text-[#1F1D2B]">jmp2.uk</span> and HTTP streams) out of the box. Optionally enter your own Cloudflare Worker URL below when hosting statically on Netlify.
+                </>
+              ) : (
+                <>
+                  Enter a deployed Cloudflare Worker URL below (or set{' '}
+                  <span className="font-mono text-[#1F1D2B]">VITE_HLS_PROXY_URL</span>) to relay CORS-blocked and HTTP streams at $0 Netlify cost.
+                </>
+              )}
+            </p>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const res = onSaveCustomProxyUrl(workerUrlDraft);
+                if (res.ok) {
+                  setWorkerSaveFeedback(
+                    res.normalized
+                      ? 'Saved custom Cloudflare Worker relay URL.'
+                      : 'Cleared custom URL (reverted to default relay).',
+                  );
+                } else {
+                  setWorkerSaveFeedback(res.error);
+                }
+              }}
+              className="mt-3 flex gap-2"
+            >
+              <label htmlFor="custom-worker-url" className="sr-only">
+                Custom Cloudflare Worker URL
+              </label>
+              <input
+                id="custom-worker-url"
+                type="url"
+                value={workerUrlDraft}
+                onChange={(e) => {
+                  setWorkerUrlDraft(e.target.value);
+                  setWorkerSaveFeedback(null);
+                }}
+                placeholder="https://your-worker.workers.dev (optional)"
+                className="h-9 min-w-0 flex-1 rounded-[2px] border border-purple-900/15 bg-white/75 px-2.5 text-xs text-[#1F1D2B] placeholder:text-[#6E6B7B]/60 focus:border-[#7C69EF] focus:outline-none"
+              />
+              <button
+                type="submit"
+                className="h-9 shrink-0 rounded-[2px] border border-purple-900/15 bg-white/80 px-3 text-xs font-medium text-[#1F1D2B] transition-colors hover:border-[#7C69EF] hover:text-[#7C69EF]"
+              >
+                Save
+              </button>
+            </form>
+            {workerSaveFeedback && (
+              <p className="mt-1.5 text-[11px] text-[#5B48D1]">
+                {workerSaveFeedback}
               </p>
             )}
           </div>

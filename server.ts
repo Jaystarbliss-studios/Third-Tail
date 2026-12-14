@@ -1,5 +1,6 @@
 import dns from 'node:dns/promises';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
@@ -16,6 +17,7 @@ import {
   type DynamicFeedKey,
 } from './src/lib/iptvFeeds';
 import { parseXmltvNowAndNext, parseXtreamShortEpg } from './src/lib/epgParser';
+import { isHlsManifestResponse, rewriteHlsManifest } from './src/lib/hlsRewrite';
 import { isPrivateOrReservedIp, validatePublicHttpUrl } from './src/lib/urlSecurity';
 import type { Channel, EpgEntry, EpgProgramMap } from './src/types/channel';
 
@@ -23,11 +25,20 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
-const MAX_PLAYLIST_BYTES = 5 * 1024 * 1024; // 5 MB text cap — never proxy video data
+const MAX_PLAYLIST_BYTES = 5 * 1024 * 1024; // 5 MB M3U/XMLTV text cap
+const MAX_HLS_MANIFEST_BYTES = 2 * 1024 * 1024; // 2 MB HLS .m3u8 manifest cap
+const MAX_HLS_URL_LENGTH = 8192; // Supports JWT-signed FAST TV variant URLs (e.g. Pluto TV)
 const FETCH_TIMEOUT_MS = 10_000;
+const HLS_PROXY_TIMEOUT_MS = 12_000;
 const MAX_REDIRECTS = 3;
+const MAX_HLS_REDIRECTS = 5;
 const CATEGORY_CACHE_TTL_MS = 3600 * 1000; // 1 hour cache matching revalidate: 3600
 const EPG_CACHE_TTL_MS = 14_400 * 1000; // 4 hour cache matching revalidate: 14400
+const BROWSER_USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const HLS_RATE_LIMIT_MAX = 600;
+const HLS_RATE_LIMIT_WINDOW_MS = 60_000;
+const hlsRateLimitMap = new Map<string, { count: number; resetAt: number }>();
 
 interface CachedCategoryFeed {
   channels: Channel[];
@@ -171,9 +182,343 @@ async function safeFetchText(rawUrl: string): Promise<{ text: string; finalUrl: 
   throw new Error('Too many redirects while fetching playlist.');
 }
 
+function isSameOriginOrLocalRequest(req: express.Request): boolean {
+  const hostHeader = String(
+    req.headers['x-forwarded-host'] || req.headers.host || '',
+  )
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  const originHeader =
+    typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+  const refererHeader =
+    typeof req.headers.referer === 'string' ? req.headers.referer.trim() : '';
+
+  const checkHeaderUrl = (raw: string): boolean => {
+    try {
+      const parsed = new URL(raw);
+      const headerHost = parsed.host.toLowerCase();
+      if (hostHeader && headerHost === hostHeader) return true;
+      if (
+        parsed.hostname === 'localhost' ||
+        parsed.hostname === '127.0.0.1'
+      ) {
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  };
+
+  if (originHeader) {
+    return checkHeaderUrl(originHeader);
+  }
+  if (refererHeader) {
+    return checkHeaderUrl(refererHeader);
+  }
+  return true;
+}
+
+function checkHlsRateLimit(req: express.Request): {
+  allowed: boolean;
+  retryAfterSec: number;
+} {
+  const forwarded = req.headers['x-forwarded-for'];
+  const clientIp =
+    (typeof forwarded === 'string' ? forwarded.split(',')[0]?.trim() : '') ||
+    req.socket.remoteAddress ||
+    'unknown';
+  const now = Date.now();
+
+  if (hlsRateLimitMap.size > 2000) {
+    for (const [key, bucket] of hlsRateLimitMap.entries()) {
+      if (now >= bucket.resetAt) hlsRateLimitMap.delete(key);
+    }
+  }
+
+  const existing = hlsRateLimitMap.get(clientIp);
+  if (!existing || now >= existing.resetAt) {
+    hlsRateLimitMap.set(clientIp, {
+      count: 1,
+      resetAt: now + HLS_RATE_LIMIT_WINDOW_MS,
+    });
+    return { allowed: true, retryAfterSec: 0 };
+  }
+
+  if (existing.count >= HLS_RATE_LIMIT_MAX) {
+    return {
+      allowed: false,
+      retryAfterSec: Math.max(1, Math.ceil((existing.resetAt - now) / 1000)),
+    };
+  }
+
+  existing.count += 1;
+  return { allowed: true, retryAfterSec: 0 };
+}
+
+async function fetchHlsWithSafeRedirects(
+  initialUrl: URL,
+  headers: Headers,
+  method: string,
+  externalSignal?: AbortSignal,
+): Promise<{ response: Response; finalUrl: URL }> {
+  let currentUrl = initialUrl;
+
+  for (let hop = 0; hop <= MAX_HLS_REDIRECTS; hop++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), HLS_PROXY_TIMEOUT_MS);
+    const onAbort = () => controller.abort();
+    externalSignal?.addEventListener('abort', onAbort, { once: true });
+
+    let response: Response;
+    try {
+      response = await fetch(currentUrl.toString(), {
+        method,
+        headers,
+        redirect: 'manual',
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+      externalSignal?.removeEventListener('abort', onAbort);
+    }
+
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get('location');
+      if (!location) {
+        return { response, finalUrl: currentUrl };
+      }
+      const nextRaw = new URL(location, currentUrl).toString();
+      currentUrl = await assertSafeOutboundUrl(nextRaw);
+      continue;
+    }
+
+    return { response, finalUrl: currentUrl };
+  }
+
+  throw new Error('Too many redirects from upstream stream server.');
+}
+
 async function startServer() {
   const app = express();
+  app.set('trust proxy', true);
   app.use(express.json({ limit: '64kb' }));
+
+  // Built-in same-origin HLS CORS relay status probe (used automatically when no external Cloudflare Worker is configured)
+  app.get('/api/hls-proxy/status', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ available: true, mode: 'same-origin-server' });
+  });
+
+  // CORS preflight for built-in HLS relay
+  app.options('/api/hls-proxy', (_req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      'Range, Origin, Accept, Content-Type',
+    );
+    res.setHeader('Access-Control-Expose-Headers', '*');
+    res.setHeader('Access-Control-Max-Age', '86400');
+    res.status(204).end();
+  });
+
+  // Built-in SSRF-hardened HLS CORS relay (rewrites .m3u8 manifests & streams media segments with full CORS headers)
+  app.all('/api/hls-proxy', async (req, res) => {
+    const method = req.method.toUpperCase();
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      'Range, Origin, Accept, Content-Type',
+    );
+    res.setHeader('Access-Control-Expose-Headers', '*');
+
+    if (method !== 'GET' && method !== 'HEAD') {
+      res.status(405).json({ error: 'Method not allowed.' });
+      return;
+    }
+
+    if (!isSameOriginOrLocalRequest(req)) {
+      res.status(403).json({
+        error: 'Cross-origin relay requests from external sites are not permitted.',
+      });
+      return;
+    }
+
+    const rate = checkHlsRateLimit(req);
+    if (!rate.allowed) {
+      res.setHeader('Retry-After', String(rate.retryAfterSec));
+      res.status(429).json({
+        error: 'Rate limit exceeded. Please wait briefly before retrying.',
+      });
+      return;
+    }
+
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    const rawReferer =
+      typeof req.query.referer === 'string' ? req.query.referer.trim() : '';
+    const rawUa = typeof req.query.ua === 'string' ? req.query.ua : '';
+    const safeUserAgent = rawUa
+      .replace(/[\r\n\0-\x1f\x7f]/g, '')
+      .trim()
+      .slice(0, 256);
+
+    if (!rawUrl || rawUrl.length > MAX_HLS_URL_LENGTH) {
+      res.status(400).json({ error: 'Invalid or missing stream URL parameter.' });
+      return;
+    }
+
+    let targetUrl: URL;
+    try {
+      targetUrl = await assertSafeOutboundUrl(rawUrl);
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Blocked unsafe stream target.';
+      res.status(400).json({ error: msg });
+      return;
+    }
+
+    let safeReferer: string | null = null;
+    if (rawReferer && rawReferer.length <= MAX_HLS_URL_LENGTH) {
+      const refCheck = validatePublicHttpUrl(rawReferer);
+      if (refCheck.ok) {
+        safeReferer = refCheck.url.toString();
+      }
+    }
+
+    const upstreamHeaders = new Headers({
+      'User-Agent': safeUserAgent || BROWSER_USER_AGENT,
+      Accept: '*/*',
+    });
+    if (safeReferer) {
+      upstreamHeaders.set('Referer', safeReferer);
+      try {
+        upstreamHeaders.set('Origin', new URL(safeReferer).origin);
+      } catch {
+        // Ignore invalid origin
+      }
+    }
+    const rangeHeader = req.headers.range;
+    if (typeof rangeHeader === 'string' && rangeHeader.trim()) {
+      upstreamHeaders.set('Range', rangeHeader.trim());
+    }
+
+    const clientAbort = new AbortController();
+    req.on('close', () => {
+      if (!res.writableEnded) {
+        clientAbort.abort();
+      }
+    });
+
+    let fetched: { response: Response; finalUrl: URL };
+    try {
+      fetched = await fetchHlsWithSafeRedirects(
+        targetUrl,
+        upstreamHeaders,
+        method,
+        clientAbort.signal,
+      );
+    } catch (err) {
+      if (clientAbort.signal.aborted) {
+        return;
+      }
+      const isTimeout =
+        err instanceof Error &&
+        (err.name === 'AbortError' || err.message.includes('timeout'));
+      res.status(isTimeout ? 504 : 502).json({
+        error: isTimeout
+          ? 'Upstream stream server timed out.'
+          : 'Could not reach upstream stream server.',
+      });
+      return;
+    }
+
+    const { response: upstreamResponse, finalUrl } = fetched;
+    const contentType = upstreamResponse.headers.get('content-type') || '';
+
+    if (!upstreamResponse.ok) {
+      // Forward the actual upstream HTTP status (403, 404, 504, etc.) as clean JSON with CORS headers
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(upstreamResponse.status).json({
+        error: `Upstream stream host responded with HTTP ${upstreamResponse.status}.`,
+        upstreamStatus: upstreamResponse.status,
+      });
+      return;
+    }
+
+    // Rewrite .m3u8 HLS manifests relative to finalUrl so all sub-playlists, keys, and segments stay CORS-safe
+    if (method === 'GET' && isHlsManifestResponse(finalUrl, contentType)) {
+      const declaredLen = Number(upstreamResponse.headers.get('content-length') || 0);
+      if (declaredLen > MAX_HLS_MANIFEST_BYTES) {
+        res.status(502).json({ error: 'Upstream HLS manifest exceeds size limit.' });
+        return;
+      }
+
+      try {
+        const rawText = await upstreamResponse.text();
+        if (rawText.length > MAX_HLS_MANIFEST_BYTES) {
+          res.status(502).json({ error: 'Upstream HLS manifest exceeds size limit.' });
+          return;
+        }
+
+        const rewritten = rewriteHlsManifest(
+          rawText,
+          finalUrl,
+          '/api/hls-proxy',
+          safeReferer,
+          safeUserAgent || null,
+        );
+        res.setHeader(
+          'Content-Type',
+          'application/vnd.apple.mpegurl; charset=utf-8',
+        );
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(upstreamResponse.status).send(rewritten);
+        return;
+      } catch {
+        if (!res.headersSent) {
+          res.status(502).json({ error: 'Failed to read upstream HLS manifest.' });
+        }
+        return;
+      }
+    }
+
+    // Stream binary video/audio/key segments directly without buffering in RAM
+    for (const headerName of [
+      'content-type',
+      'content-length',
+      'content-range',
+      'accept-ranges',
+      'cache-control',
+      'etag',
+      'last-modified',
+    ]) {
+      const val = upstreamResponse.headers.get(headerName);
+      if (val) res.setHeader(headerName, val);
+    }
+
+    res.status(upstreamResponse.status);
+
+    if (method === 'HEAD' || !upstreamResponse.body) {
+      res.end();
+      return;
+    }
+
+    const nodeStream = Readable.fromWeb(
+      upstreamResponse.body as unknown as import('node:stream/web').ReadableStream,
+    );
+    nodeStream.on('error', () => {
+      if (!res.writableEnded) {
+        res.end();
+      }
+    });
+    res.on('close', () => {
+      nodeStream.destroy();
+    });
+    nodeStream.pipe(res);
+  });
 
   // Dynamic iptv-org category feed (small .m3u text only, 1-hour server cache, never proxies video)
   app.get('/api/category-feed', async (req, res) => {

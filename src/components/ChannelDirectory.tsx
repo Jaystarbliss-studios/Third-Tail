@@ -1,8 +1,15 @@
 import { useState } from 'react';
 import { Globe, Loader2, Play, RefreshCw, Search, ShieldAlert, Star, X } from 'lucide-react';
-import type { Channel, DirectoryCategory, EpgProgramMap } from '../types/channel';
+import type {
+  Channel,
+  DirectoryCategory,
+  EpgProgramMap,
+  FallbackSource,
+  PlayerSourceMode,
+} from '../types/channel';
 import { DIRECTORY_CATEGORIES } from '../lib/channelFilters';
 import { lookupEpgForChannel } from '../lib/epgParser';
+import { getPlayerModeDescription } from '../lib/playerDiagnostics';
 import {
   IPTV_CATEGORY_FEEDS,
   type CountryFilterBucket,
@@ -21,6 +28,8 @@ interface ChannelDirectoryProps {
   view: 'discover' | 'favorites';
   channels: Channel[];
   activeChannelId: string;
+  activePlayerMode: PlayerSourceMode;
+  activeChannelFallback?: FallbackSource;
   selectedCategory: DirectoryCategory;
   categoryCounts: Partial<Record<DirectoryCategory, number>>;
   vpnMode: boolean;
@@ -96,6 +105,8 @@ export function ChannelDirectory({
   view,
   channels,
   activeChannelId,
+  activePlayerMode,
+  activeChannelFallback,
   selectedCategory,
   categoryCounts,
   vpnMode,
@@ -125,6 +136,10 @@ export function ChannelDirectory({
   const activeFeedLabel = vpnMode
     ? IPTV_CATEGORY_FEEDS[vpnCategory].label
     : selectedCategory;
+  const activeConnectionText = getPlayerModeDescription(
+    activePlayerMode,
+    activeChannelFallback,
+  );
 
   return (
     <section
@@ -140,7 +155,7 @@ export function ChannelDirectory({
           {view === 'favorites'
             ? 'Saved Channels'
             : vpnMode
-              ? 'VPN / Region-Locked Directory'
+              ? 'Geo-Restricted Catalogue'
               : 'Channel Directory'}
         </h2>
 
@@ -239,13 +254,13 @@ export function ChannelDirectory({
                 }`}
               >
                 <Globe className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>VPN / Region-Locked</span>
+                <span>Geo-Restricted</span>
                 {vpnTabCount !== null && (
                   <span
                     data-testid="vpn-tab-count"
                     className="font-mono text-[11px] tabular-nums text-[#6E6B7B]/80"
                   >
-                    VPN · {vpnTabCount}
+                    {vpnTabCount}
                   </span>
                 )}
                 <span
@@ -259,56 +274,82 @@ export function ChannelDirectory({
         </div>
       )}
 
-      {/* Dedicated VPN / Region-Locked Hairline Notice, Active VPN Region Detector & Country Filter Bar */}
+      {/* Geo-Restricted Warning Notice, Honest Cloudflare Browser-IP Diagnostic & Origin Country Filter Bar */}
       {view === 'discover' && vpnMode && (
         <div data-testid="vpn-section-header" className="border-b border-purple-900/10">
-          {/* Minimalist Hairline Notice + Active VPN Region Detection */}
-          <div className="flex flex-col gap-3 border-b border-purple-900/10 bg-white/40 px-3 py-3.5 backdrop-blur-sm sm:flex-row sm:items-center sm:justify-between sm:px-4">
+          {/* Honest Geo-Restriction Notice + Separate Browser-IP & Player Mode Diagnostics */}
+          <div className="space-y-2.5 border-b border-purple-900/10 bg-white/40 px-3 py-3.5 backdrop-blur-sm sm:px-4">
             <div className="flex items-start gap-2.5 text-xs text-[#6E6B7B]">
               <ShieldAlert
                 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#7C69EF]"
                 aria-hidden="true"
               />
               <p data-testid="vpn-notice-text" className="leading-relaxed">
-                These channels are region-locked by their broadcasters. Turn on
-                your VPN (e.g., US or UK) before playing.
+                These streams carry an iptv-org{' '}
+                <span className="font-mono text-[#1F1D2B]">[Geo-blocked]</span>{' '}
+                warning from broadcaster distribution controls. Country labels
+                reflect channel origin metadata only—not verified permitted
+                viewing territories—and changing VPN location is not guaranteed
+                to unlock playback.
               </p>
             </div>
 
-            <div className="flex shrink-0 flex-wrap items-center gap-3 text-xs">
-              <span
-                data-testid="vpn-detected-region"
-                className="text-[#6E6B7B]"
-              >
-                Detected VPN / IP Region:{' '}
-                <span className="font-medium text-[#1F1D2B]">
-                  {detectedRegion.loading
-                    ? 'Checking...'
-                    : detectedRegion.name
-                      ? detectedRegion.name
-                      : detectedRegion.configured
-                        ? detectedRegion.error || 'Unavailable'
-                        : 'Worker proxy not configured'}
-                </span>
-              </span>
+            <div className="flex flex-col gap-2 border-t border-purple-900/10 pt-2.5 text-xs lg:flex-row lg:items-start lg:justify-between lg:gap-6">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <span
+                    data-testid="vpn-detected-region"
+                    className="text-[#6E6B7B]"
+                  >
+                    Browser IP region detected by Cloudflare:{' '}
+                    <span className="font-medium text-[#1F1D2B]">
+                      {detectedRegion.loading
+                        ? 'Checking...'
+                        : detectedRegion.name
+                          ? detectedRegion.name
+                          : detectedRegion.configured
+                            ? detectedRegion.error || 'Unavailable'
+                            : 'Region detection unavailable (Cloudflare Worker proxy not configured)'}
+                    </span>
+                  </span>
 
-              <button
-                type="button"
-                data-testid="vpn-refresh-region"
-                onClick={onRefreshRegion}
-                disabled={detectedRegion.loading}
-                className="inline-flex items-center gap-1 font-medium text-[#7C69EF] transition-colors duration-200 hover:text-[#6B8AFD] disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7C69EF]"
+                  {detectedRegion.configured && (
+                    <button
+                      type="button"
+                      data-testid="vpn-refresh-region"
+                      onClick={onRefreshRegion}
+                      disabled={detectedRegion.loading}
+                      className="inline-flex items-center gap-1 font-medium text-[#7C69EF] transition-colors duration-200 hover:text-[#6B8AFD] disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7C69EF]"
+                    >
+                      <RefreshCw
+                        className={`h-3 w-3 ${detectedRegion.loading ? 'animate-spin' : ''}`}
+                        aria-hidden="true"
+                      />
+                      <span>Refresh</span>
+                    </button>
+                  )}
+                </div>
+                <p
+                  data-testid="vpn-region-scope-note"
+                  className="text-[11px] text-[#6E6B7B]/85"
+                >
+                  Measures only the incoming browser-to-Worker request; it does
+                  not determine which geographic region an upstream media
+                  provider sees when Proxied HLS is active.
+                </p>
+              </div>
+
+              <div
+                data-testid="vpn-active-player-mode"
+                className="shrink-0 font-mono text-[11px] text-[#1F1D2B]/80"
               >
-                <RefreshCw
-                  className={`h-3 w-3 ${detectedRegion.loading ? 'animate-spin' : ''}`}
-                  aria-hidden="true"
-                />
-                <span>Refresh</span>
-              </button>
+                <span className="text-[#6E6B7B]">Active mode: </span>
+                <span>{activeConnectionText}</span>
+              </div>
             </div>
           </div>
 
-          {/* Category Scope Row inside VPN Mode */}
+          {/* Category Scope Row inside Geo-Restricted Catalogue */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-purple-900/10 px-1 py-2.5 text-xs">
             <div className="flex items-center gap-4 overflow-x-auto">
               <span className="font-mono shrink-0 text-[10px] uppercase tracking-widest text-[#6E6B7B]/75">
@@ -334,11 +375,11 @@ export function ChannelDirectory({
             </div>
           </div>
 
-          {/* Scrollable Hairline Country Filter Bar */}
+          {/* Scrollable Hairline Origin Country Filter Bar */}
           {!isLoadingCategory && !categoryError && vpnTotalInCategory > 0 && (
             <div
               role="region"
-              aria-label="Filter geo-restricted channels by country"
+              aria-label="Filter geo-restricted channels by origin country metadata"
               data-testid="vpn-country-filter-bar"
               className="flex items-center gap-5 overflow-x-auto px-1 pt-2.5"
             >
@@ -352,7 +393,7 @@ export function ChannelDirectory({
                     : 'text-[#6E6B7B] hover:text-[#1F1D2B]'
                 }`}
               >
-                <span>All Regions</span>
+                <span>All Origin Countries</span>
                 <span className="font-mono text-[10px] tabular-nums text-[#6E6B7B]/75">
                   {vpnTotalInCategory}
                 </span>
@@ -365,11 +406,6 @@ export function ChannelDirectory({
 
               {vpnCountryBuckets.map((bucket) => {
                 const isSelected = selectedVpnCountry === bucket.countryName;
-                const matchesVpn = Boolean(
-                  detectedRegion.code &&
-                    bucket.countryCode &&
-                    detectedRegion.code === bucket.countryCode,
-                );
                 return (
                   <button
                     key={bucket.countryName}
@@ -379,9 +415,7 @@ export function ChannelDirectory({
                     className={`relative flex shrink-0 items-baseline gap-1.5 whitespace-nowrap pb-2.5 text-xs font-medium transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#7C69EF] ${
                       isSelected
                         ? 'text-[#1F1D2B]'
-                        : matchesVpn
-                          ? 'text-[#7C69EF] hover:text-[#1F1D2B]'
-                          : 'text-[#6E6B7B] hover:text-[#1F1D2B]'
+                        : 'text-[#6E6B7B] hover:text-[#1F1D2B]'
                     }`}
                   >
                     <span>{bucket.countryName}</span>
@@ -507,12 +541,7 @@ export function ChannelDirectory({
               channel.streamUrl && channel.streamUrl.startsWith('http://'),
             );
             const epgNow = lookupEpgForChannel(epgPrograms, channel)?.now;
-            const matchesActiveVpn = Boolean(
-              channel.isGeoRestricted &&
-                detectedRegion.code &&
-                channel.countryCode &&
-                detectedRegion.code === channel.countryCode,
-            );
+            const originLabel = channel.originCountryName || channel.countryName;
 
             return (
               <li
@@ -548,14 +577,6 @@ export function ChannelDirectory({
                           Playing
                         </span>
                       )}
-                      {matchesActiveVpn && (
-                        <span
-                          data-testid="matches-vpn-indicator"
-                          className="font-mono shrink-0 rounded-[2px] border border-[#7C69EF]/30 bg-[#7C69EF]/[0.08] px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-[#7C69EF]"
-                        >
-                          Matches your VPN
-                        </span>
-                      )}
                     </div>
 
                     {epgNow && (
@@ -573,7 +594,7 @@ export function ChannelDirectory({
                           data-testid="vpn-region-label"
                           className="font-medium text-[#1F1D2B]/80"
                         >
-                          {channel.countryName} · VPN Required
+                          Origin: {originLabel} · Geo-blocked Warning
                         </span>
                       ) : (
                         <span>{channel.category}</span>

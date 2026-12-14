@@ -15,7 +15,7 @@
 const BROWSER_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
-const MAX_REDIRECTS = 3;
+const MAX_REDIRECTS = 5;
 
 const BLOCKED_HOSTNAMES = new Set([
   'localhost',
@@ -126,11 +126,14 @@ function isM3u8Response(url, contentType) {
   return pathname.endsWith('.m3u8') || pathname.endsWith('.m3u');
 }
 
-function buildProxyHref(workerOrigin, resolvedTargetUrl, optionalReferer) {
+function buildProxyHref(workerOrigin, resolvedTargetUrl, optionalReferer, optionalUserAgent) {
   const params = new URLSearchParams();
   params.set('url', resolvedTargetUrl);
   if (optionalReferer) {
     params.set('referer', optionalReferer);
+  }
+  if (optionalUserAgent) {
+    params.set('ua', optionalUserAgent);
   }
   return `${workerOrigin}/?${params.toString()}`;
 }
@@ -140,7 +143,13 @@ function buildProxyHref(workerOrigin, resolvedTargetUrl, optionalReferer) {
  * AND every URI="..." attribute inside #EXT-X-KEY / #EXT-X-MEDIA / #EXT-X-MAP tags
  * resolves cleanly against the upstream base URL and routes back through this worker.
  */
-function rewriteM3u8Manifest(manifestText, baseUrl, workerOrigin, optionalReferer) {
+function rewriteM3u8Manifest(
+  manifestText,
+  baseUrl,
+  workerOrigin,
+  optionalReferer,
+  optionalUserAgent,
+) {
   const lines = manifestText.split(/\r?\n/);
 
   const rewritten = lines.map((line) => {
@@ -155,7 +164,12 @@ function rewriteM3u8Manifest(manifestText, baseUrl, workerOrigin, optionalRefere
           const resolved = new URL(rawAttrUri, baseUrl).toString();
           const check = validateSafeTargetUrl(resolved);
           if (!check.ok) return fullMatch;
-          const proxied = buildProxyHref(workerOrigin, check.url.toString(), optionalReferer);
+          const proxied = buildProxyHref(
+            workerOrigin,
+            check.url.toString(),
+            optionalReferer,
+            optionalUserAgent,
+          );
           return `URI="${proxied}"`;
         } catch {
           return fullMatch;
@@ -168,7 +182,12 @@ function rewriteM3u8Manifest(manifestText, baseUrl, workerOrigin, optionalRefere
       const resolved = new URL(trimmed, baseUrl).toString();
       const check = validateSafeTargetUrl(resolved);
       if (!check.ok) return line;
-      return buildProxyHref(workerOrigin, check.url.toString(), optionalReferer);
+      return buildProxyHref(
+        workerOrigin,
+        check.url.toString(),
+        optionalReferer,
+        optionalUserAgent,
+      );
     } catch {
       return line;
     }
@@ -260,6 +279,11 @@ export default {
 
     const targetParam = requestUrl.searchParams.get('url');
     const refererParam = requestUrl.searchParams.get('referer');
+    const uaParam = requestUrl.searchParams.get('ua') || '';
+    const safeUserAgent = uaParam
+      .replace(/[\r\n\0-\x1f\x7f]/g, '')
+      .trim()
+      .slice(0, 256);
 
     const targetValidation = validateSafeTargetUrl(targetParam);
     if (!targetValidation.ok) {
@@ -275,7 +299,7 @@ export default {
     }
 
     const upstreamHeaders = new Headers({
-      'User-Agent': BROWSER_USER_AGENT,
+      'User-Agent': safeUserAgent || BROWSER_USER_AGENT,
       Accept: '*/*',
     });
 
@@ -315,6 +339,7 @@ export default {
         finalUrl,
         requestUrl.origin,
         safeReferer,
+        safeUserAgent || null,
       );
 
       return new Response(rewritten, {

@@ -56,7 +56,7 @@ import {
   recordRecentlyWatched,
 } from './channelFilters';
 import { BUILTIN_CHANNELS } from './channels';
-import worker from '../../cloudflare-worker/worker.js';
+import worker, { resetRateLimitStore } from '../../cloudflare-worker/worker.js';
 
 test('parseM3U extracts #EXTINF attributes, logos, groups, and sanitizes unsafe schemes', () => {
   const sampleM3u = `#EXTM3U
@@ -303,43 +303,71 @@ test('country extraction, Intl.DisplayNames resolution, and country filter bucke
   assert.equal(buckets[2].countryName, 'Unknown Region');
 });
 
+const TEST_WORKER_ENV = {
+  PROXY_AUTH_TOKEN: 'test-worker-secret-token',
+  ALLOWED_UPSTREAM_HOSTS:
+    'example.com,cdn.broadcaster.example,edge.broadcaster.example',
+};
+
 test('Cloudflare Worker handles OPTIONS CORS preflight with Expose-Headers * and blocks SSRF targets', async () => {
+  resetRateLimitStore();
   const preflight = await worker.fetch(
     new Request('https://proxy.workers.dev/?url=https://example.com/a.m3u8', {
       method: 'OPTIONS',
     }),
+    TEST_WORKER_ENV,
   );
   assert.equal(preflight.status, 204);
   assert.equal(preflight.headers.get('Access-Control-Allow-Origin'), '*');
   assert.equal(preflight.headers.get('Access-Control-Expose-Headers'), '*');
 
   const ssrfBlocked = await worker.fetch(
-    new Request('https://proxy.workers.dev/?url=http://169.254.169.254/latest/meta-data'),
+    new Request('https://proxy.workers.dev/?url=http://169.254.169.254/latest/meta-data', {
+      headers: { 'X-Proxy-Token': TEST_WORKER_ENV.PROXY_AUTH_TOKEN },
+    }),
+    TEST_WORKER_ENV,
   );
   assert.equal(ssrfBlocked.status, 400);
 
   const loopbackBlocked = await worker.fetch(
-    new Request('https://proxy.workers.dev/?url=http://localhost:3000/secret'),
+    new Request('https://proxy.workers.dev/?url=http://localhost:3000/secret', {
+      headers: { 'X-Proxy-Token': TEST_WORKER_ENV.PROXY_AUTH_TOKEN },
+    }),
+    TEST_WORKER_ENV,
   );
   assert.equal(loopbackBlocked.status, 400);
 });
 
-test('Cloudflare Worker GET /region returns request.cf.country with CORS headers and no-store', async () => {
+test('Cloudflare Worker GET /region returns request.cf.country with browser-to-worker scope and no-store', async () => {
+  resetRateLimitStore();
   const reqWithCf = new Request('https://proxy.workers.dev/region');
   Object.defineProperty(reqWithCf, 'cf', { value: { country: 'CA' } });
-  const resWithCf = await worker.fetch(reqWithCf);
+  const resWithCf = await worker.fetch(reqWithCf, {});
   assert.equal(resWithCf.status, 200);
   assert.equal(resWithCf.headers.get('Access-Control-Allow-Origin'), '*');
   assert.equal(resWithCf.headers.get('Cache-Control'), 'no-store');
-  assert.deepEqual(await resWithCf.json(), { countryCode: 'CA' });
+  const payloadWithCf = (await resWithCf.json()) as {
+    countryCode: string | null;
+    scope: string;
+    note: string;
+  };
+  assert.equal(payloadWithCf.countryCode, 'CA');
+  assert.equal(payloadWithCf.scope, 'browser-to-worker');
+  assert.match(payloadWithCf.note, /browser-to-Worker/i);
 
   const reqNoCf = new Request('https://proxy.workers.dev/region');
-  const resNoCf = await worker.fetch(reqNoCf);
+  const resNoCf = await worker.fetch(reqNoCf, {});
   assert.equal(resNoCf.status, 200);
-  assert.deepEqual(await resNoCf.json(), { countryCode: null });
+  const payloadNoCf = (await resNoCf.json()) as {
+    countryCode: string | null;
+    scope: string;
+  };
+  assert.equal(payloadNoCf.countryCode, null);
+  assert.equal(payloadNoCf.scope, 'browser-to-worker');
 });
 
-test('Cloudflare Worker rewrites M3U8 relative paths, absolute URLs, and URI attributes cleanly', async () => {
+test('Cloudflare Worker rewrites M3U8 relative paths, absolute URLs, and URI attributes cleanly for approved hosts', async () => {
+  resetRateLimitStore();
   const originalFetch = globalThis.fetch;
   const sampleManifest = [
     '#EXTM3U',
@@ -365,7 +393,11 @@ test('Cloudflare Worker rewrites M3U8 relative paths, absolute URLs, and URI att
           encodeURIComponent('https://cdn.broadcaster.example/hls/channel/index.m3u8') +
           '&referer=' +
           encodeURIComponent('https://broadcaster.example/'),
+        {
+          headers: { 'X-Proxy-Token': TEST_WORKER_ENV.PROXY_AUTH_TOKEN },
+        },
       ),
+      TEST_WORKER_ENV,
     );
 
     assert.equal(res.status, 200);
@@ -396,6 +428,8 @@ test('Cloudflare Worker rewrites M3U8 relative paths, absolute URLs, and URI att
           encodeURIComponent('https://edge.broadcaster.example/live/segment02.ts'),
       ),
     );
+    // Header-authenticated requests must not leak the proxy token into rewritten manifest URLs
+    assert.equal(rewritten.includes(TEST_WORKER_ENV.PROXY_AUTH_TOKEN), false);
   } finally {
     globalThis.fetch = originalFetch;
   }

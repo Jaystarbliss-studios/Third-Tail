@@ -31,6 +31,15 @@ function extractExtinfAttr(line: string, attrName: string): string | undefined {
 }
 
 /**
+ * Sanitizes an optional HTTP header value from #EXTVLCOPT (strips CR/LF and control chars, caps length).
+ */
+function sanitizeHeaderValue(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const cleaned = raw.replace(/[\r\n\0-\x1f\x7f]/g, '').trim().slice(0, 256);
+  return cleaned || undefined;
+}
+
+/**
  * Maps an arbitrary M3U group-title into one of Third Tail's clean categories.
  */
 export function normalizeImportedCategory(groupTitle?: string): ChannelCategory {
@@ -90,6 +99,8 @@ export function parseM3U(
     groupTitle?: string;
     tvgId?: string;
     tvgCountry?: string;
+    streamReferer?: string;
+    streamUserAgent?: string;
   } | null = null;
 
   for (let i = 0; i < lines.length; i++) {
@@ -106,6 +117,8 @@ export function parseM3U(
       const tvgName = extractExtinfAttr(line, 'tvg-name');
       const logoUrl = sanitizeMediaUrl(extractExtinfAttr(line, 'tvg-logo'));
       const groupTitle = extractExtinfAttr(line, 'group-title');
+      const inlineReferer = sanitizeMediaUrl(extractExtinfAttr(line, 'http-referrer'));
+      const inlineUa = sanitizeHeaderValue(extractExtinfAttr(line, 'http-user-agent'));
 
       pendingMeta = {
         name: displayName || tvgName || `Channel ${channels.length + 1}`,
@@ -113,7 +126,29 @@ export function parseM3U(
         groupTitle,
         tvgId: tvgId || undefined,
         tvgCountry: tvgCountry || undefined,
+        streamReferer: inlineReferer,
+        streamUserAgent: inlineUa,
       };
+      continue;
+    }
+
+    if (line.toUpperCase().startsWith('#EXTVLCOPT:')) {
+      const opt = line.slice('#EXTVLCOPT:'.length).trim();
+      const eqIdx = opt.indexOf('=');
+      if (eqIdx !== -1) {
+        const key = opt.slice(0, eqIdx).trim().toLowerCase();
+        const val = opt.slice(eqIdx + 1).trim();
+        if (!pendingMeta) {
+          pendingMeta = { name: `Stream ${channels.length + 1}` };
+        }
+        if (key === 'http-referrer' || key === 'http-referer') {
+          const safeRef = sanitizeMediaUrl(val);
+          if (safeRef) pendingMeta.streamReferer = safeRef;
+        } else if (key === 'http-user-agent') {
+          const safeUa = sanitizeHeaderValue(val);
+          if (safeUa) pendingMeta.streamUserAgent = safeUa;
+        }
+      }
       continue;
     }
 
@@ -144,6 +179,8 @@ export function parseM3U(
       groupTitle: groupTitle || 'Imported M3U',
       network: groupTitle || 'Custom Playlist',
       streamUrl: safeStreamUrl,
+      streamReferer: pendingMeta?.streamReferer,
+      streamUserAgent: pendingMeta?.streamUserAgent,
       logoUrl: pendingMeta?.logoUrl,
       playlistId,
       tvgId: pendingMeta?.tvgId,
