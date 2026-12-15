@@ -21,6 +21,7 @@ import {
   Sparkles,
   Star,
   Subtitles,
+  Sun,
   Volume2,
   VolumeX,
   WifiOff,
@@ -66,6 +67,21 @@ import {
   searchGlobalChannels,
 } from '../lib/channelGuide';
 import { useLiveTranslate } from '../hooks/useLiveTranslate';
+import {
+  DEFAULT_BRIGHTNESS,
+  GESTURE_ACTIVATION_PX,
+  MAX_BRIGHTNESS,
+  MIN_BRIGHTNESS,
+  clampBrightness,
+  clampVolume,
+  computeGestureTargetValue,
+  isMobileFullscreenDevice,
+  lockLandscapeOrientation,
+  resolveGestureSide,
+  unlockScreenOrientation,
+  type GestureControlKind,
+} from '../lib/playerGestures';
+import { PlayerGestureHud } from './PlayerGestureHud';
 
 interface QualityLevel {
   index: number;
@@ -150,6 +166,8 @@ export function HybridPlayer({
   const [showBufferBadge, setShowBufferBadge] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [volume, setVolume] = useState(0.85);
+  const [brightness, setBrightness] = useState(DEFAULT_BRIGHTNESS);
+  const [activeHud, setActiveHud] = useState<GestureControlKind | null>(null);
   const [levels, setLevels] = useState<QualityLevel[]>([]);
   const [currentLevel, setCurrentLevel] = useState<number>(-1);
   const [qualityMenuOpen, setQualityMenuOpen] = useState(false);
@@ -186,6 +204,17 @@ export function HybridPlayer({
   const signalLostRef = useRef(false);
   const reconnectAttemptRef = useRef(0);
   const attemptIdRef = useRef(0);
+  const hudHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hudDraggingRef = useRef(false);
+  const suppressNextVideoClickRef = useRef(false);
+  const gestureRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    kind: GestureControlKind | null;
+    startValue: number;
+    activated: boolean;
+  } | null>(null);
 
   const clearReconnectTimer = useCallback(() => {
     if (reconnectTimerRef.current) {
@@ -293,14 +322,46 @@ export function HybridPlayer({
     );
   }, []);
 
-  // Track fullscreen state
+  // Track fullscreen state & automatically lock landscape on Android/mobile phones
   useEffect(() => {
+    const getFullscreenElement = () =>
+      document.fullscreenElement ||
+      (
+        document as unknown as {
+          webkitFullscreenElement?: Element | null;
+        }
+      ).webkitFullscreenElement ||
+      null;
+
     const onFullscreenChange = () => {
-      setIsFullscreen(Boolean(document.fullscreenElement));
+      const nowFullscreen = Boolean(getFullscreenElement());
+      setIsFullscreen(nowFullscreen);
+      if (nowFullscreen) {
+        if (isMobileFullscreenDevice()) {
+          void lockLandscapeOrientation();
+        }
+      } else {
+        unlockScreenOrientation();
+      }
     };
+
     document.addEventListener('fullscreenchange', onFullscreenChange);
-    return () =>
+    document.addEventListener('webkitfullscreenchange', onFullscreenChange);
+    return () => {
       document.removeEventListener('fullscreenchange', onFullscreenChange);
+      document.removeEventListener('webkitfullscreenchange', onFullscreenChange);
+      unlockScreenOrientation();
+    };
+  }, []);
+
+  // Clean up HUD auto-hide timer on unmount
+  useEffect(() => {
+    return () => {
+      if (hudHideTimerRef.current) {
+        clearTimeout(hudHideTimerRef.current);
+        hudHideTimerRef.current = null;
+      }
+    };
   }, []);
 
   const isHlsStage = sourceMode === 'direct' || sourceMode === 'proxied';
@@ -871,6 +932,180 @@ export function HybridPlayer({
     video.muted = isMuted;
   }, [volume, isMuted]);
 
+  // Sync video brightness filter smoothly at 60fps without restarting HLS
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    video.style.filter =
+      Math.abs(brightness - DEFAULT_BRIGHTNESS) < 0.005
+        ? ''
+        : `brightness(${brightness})`;
+  }, [brightness]);
+
+  const scheduleHudHide = useCallback((delayMs = 1150) => {
+    if (hudHideTimerRef.current) {
+      clearTimeout(hudHideTimerRef.current);
+    }
+    hudHideTimerRef.current = setTimeout(() => {
+      if (!hudDraggingRef.current && !gestureRef.current?.activated) {
+        setActiveHud(null);
+      }
+      hudHideTimerRef.current = null;
+    }, delayMs);
+  }, []);
+
+  const revealHud = useCallback(
+    (kind: GestureControlKind, autoHideMs?: number) => {
+      setActiveHud(kind);
+      if (hudHideTimerRef.current) {
+        clearTimeout(hudHideTimerRef.current);
+        hudHideTimerRef.current = null;
+      }
+      if (autoHideMs !== undefined) {
+        scheduleHudHide(autoHideMs);
+      }
+    },
+    [scheduleHudHide],
+  );
+
+  const applyVolumeValue = useCallback(
+    (nextRaw: number, autoHideMs?: number) => {
+      const next = clampVolume(nextRaw);
+      setVolume(next);
+      if (next > 0) {
+        setIsMuted(false);
+      } else {
+        setIsMuted(true);
+      }
+      revealHud('volume', autoHideMs);
+    },
+    [revealHud],
+  );
+
+  const applyBrightnessValue = useCallback(
+    (nextRaw: number, autoHideMs?: number) => {
+      const next = clampBrightness(nextRaw);
+      setBrightness(next);
+      revealHud('brightness', autoHideMs);
+    },
+    [revealHud],
+  );
+
+  const handleHudDragStateChange = useCallback(
+    (dragging: boolean) => {
+      hudDraggingRef.current = dragging;
+      if (dragging) {
+        if (hudHideTimerRef.current) {
+          clearTimeout(hudHideTimerRef.current);
+          hudHideTimerRef.current = null;
+        }
+      } else {
+        scheduleHudHide(1150);
+      }
+    },
+    [scheduleHudHide],
+  );
+
+  // Media-player vertical slide gestures on the video canvas:
+  // - Right half: slide up/down for Volume
+  // - Left half: slide up/down for Brightness
+  const handleStagePointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!isHlsStage) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target?.closest(
+          '[data-player-controls="true"], [data-gesture-hud="true"], button, input, a, select, [role="menu"]',
+        )
+      ) {
+        return;
+      }
+
+      const stage = stageRef.current;
+      if (!stage) return;
+      const rect = stage.getBoundingClientRect();
+      const side = resolveGestureSide(e.clientX, rect);
+      gestureRef.current = {
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        kind: side,
+        startValue: side === 'volume' ? (isMuted ? 0 : volume) : brightness,
+        activated: false,
+      };
+    },
+    [isHlsStage, isMuted, volume, brightness],
+  );
+
+  const handleStagePointerMove = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      const g = gestureRef.current;
+      if (!g || g.pointerId !== e.pointerId || !g.kind) return;
+
+      const dx = Math.abs(e.clientX - g.startX);
+      const dy = Math.abs(e.clientY - g.startY);
+
+      if (!g.activated) {
+        if (dy < GESTURE_ACTIVATION_PX && dx < GESTURE_ACTIVATION_PX) {
+          return;
+        }
+        // Cancel gesture if user is swiping horizontally instead of vertically
+        if (dx > dy * 0.9) {
+          gestureRef.current = null;
+          return;
+        }
+        g.activated = true;
+        suppressNextVideoClickRef.current = true;
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore synthetic pointer capture error
+        }
+      }
+
+      const stage = stageRef.current;
+      const stageHeight = stage ? stage.getBoundingClientRect().height : 360;
+      const nextVal = computeGestureTargetValue({
+        kind: g.kind,
+        startValue: g.startValue,
+        startY: g.startY,
+        currentY: e.clientY,
+        stageHeight,
+      });
+
+      if (g.kind === 'volume') {
+        applyVolumeValue(nextVal);
+      } else {
+        applyBrightnessValue(nextVal);
+      }
+    },
+    [applyVolumeValue, applyBrightnessValue],
+  );
+
+  const handleStagePointerEnd = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      const g = gestureRef.current;
+      if (!g || g.pointerId !== e.pointerId) return;
+      const wasActivated = g.activated;
+      gestureRef.current = null;
+      try {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // Ignore release errors
+      }
+      if (wasActivated) {
+        scheduleHudHide(1150);
+        window.setTimeout(() => {
+          suppressNextVideoClickRef.current = false;
+        }, 250);
+      }
+    },
+    [scheduleHudHide],
+  );
+
   // Monitor live-edge lag whenever playing or paused so the "Back to Live" button appears accurately
   useEffect(() => {
     if (!isHlsStage || (phase !== 'playing' && phase !== 'paused')) {
@@ -983,13 +1218,49 @@ export function HybridPlayer({
   }, []);
 
   const handleToggleFullscreen = useCallback(async () => {
-    const container = stageRef.current;
+    const container = stageRef.current as
+      | (HTMLDivElement & {
+          webkitRequestFullscreen?: () => Promise<void> | void;
+        })
+      | null;
+    const video = videoRef.current as
+      | (HTMLVideoElement & {
+          webkitEnterFullscreen?: () => void;
+          webkitExitFullscreen?: () => void;
+        })
+      | null;
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+
     if (!container) return;
+
+    const currentFs = document.fullscreenElement || doc.webkitFullscreenElement;
     try {
-      if (document.fullscreenElement) {
-        await document.exitFullscreen();
+      if (currentFs) {
+        unlockScreenOrientation();
+        if (document.exitFullscreen) {
+          await document.exitFullscreen();
+        } else if (doc.webkitExitFullscreen) {
+          await doc.webkitExitFullscreen();
+        }
       } else {
-        await container.requestFullscreen();
+        if (container.requestFullscreen) {
+          try {
+            await container.requestFullscreen({ navigationUI: 'hide' });
+          } catch {
+            await container.requestFullscreen();
+          }
+        } else if (container.webkitRequestFullscreen) {
+          await container.webkitRequestFullscreen();
+        } else if (video?.webkitEnterFullscreen) {
+          video.webkitEnterFullscreen();
+        }
+        // Immediately lock landscape orientation on Android/mobile phones inside the click gesture
+        if (isMobileFullscreenDevice()) {
+          await lockLandscapeOrientation();
+        }
       }
     } catch {
       // Ignore fullscreen refusal
@@ -1085,6 +1356,12 @@ export function HybridPlayer({
       } else if (key === 'm' && isHlsStage) {
         e.preventDefault();
         handleToggleMute();
+      } else if (e.key === 'ArrowUp' && isHlsStage) {
+        e.preventDefault();
+        applyVolumeValue((isMuted ? 0 : volume) + 0.05, 1150);
+      } else if (e.key === 'ArrowDown' && isHlsStage) {
+        e.preventDefault();
+        applyVolumeValue((isMuted ? 0 : volume) - 0.05, 1150);
       } else if (key === 'f') {
         e.preventDefault();
         void handleToggleFullscreen();
@@ -1106,6 +1383,8 @@ export function HybridPlayer({
     shortcutsDisabled,
     isHlsStage,
     isBehindLive,
+    isMuted,
+    volume,
     hasPrevChannel,
     hasNextChannel,
     osdDigits,
@@ -1117,6 +1396,7 @@ export function HybridPlayer({
     handleToggleMute,
     handleToggleFullscreen,
     handleJumpToLive,
+    applyVolumeValue,
   ]);
 
   const handleManualSourceSwitch = (nextMode: PlayerSourceMode) => {
@@ -1254,13 +1534,23 @@ export function HybridPlayer({
         <div
           ref={stageRef}
           tabIndex={0}
-          aria-label={`${channel.name} video player. Shortcuts: Space play or pause, M mute, F fullscreen, P previous channel, N next channel, L back to live, 0-9 tune 3-digit channel.`}
+          aria-label={`${channel.name} video player. Slide right side for volume, left side for brightness. Shortcuts: Space play or pause, M mute, Up/Down volume, F fullscreen, P previous channel, N next channel, L back to live, 0-9 tune 3-digit channel.`}
           data-testid="hybrid-player-stage"
           data-source-mode={sourceMode}
           data-player-phase={phase}
           data-behind-live={isBehindLive ? 'true' : 'false'}
-          className={`group relative aspect-video w-full overflow-hidden rounded-lg border border-[#292930] bg-black focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D51D45] ${
-            isWatchMode ? 'max-h-[calc(100vh-13rem)] shadow-2xl shadow-black/70' : ''
+          onPointerDown={handleStagePointerDown}
+          onPointerMove={handleStagePointerMove}
+          onPointerUp={handleStagePointerEnd}
+          onPointerCancel={handleStagePointerEnd}
+          className={`group relative w-full overflow-hidden bg-black focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D51D45] ${
+            isHlsStage ? 'select-none touch-none' : ''
+          } ${
+            isFullscreen
+              ? 'flex h-full min-h-screen items-center justify-center rounded-none border-0'
+              : isWatchMode
+                ? 'aspect-video max-h-[calc(100vh-13rem)] rounded-lg border border-[#292930] shadow-2xl shadow-black/70'
+                : 'aspect-video rounded-lg border border-[#292930]'
           }`}
         >
           {/* TV Remote 3-Digit Keypad OSD Overlay */}
@@ -1322,8 +1612,22 @@ export function HybridPlayer({
                 ref={videoRef}
                 crossOrigin="anonymous"
                 playsInline
-                className="h-full w-full bg-black object-contain"
-                onClick={handleTogglePlay}
+                className="h-full w-full touch-none bg-black object-contain"
+                onClick={() => {
+                  if (suppressNextVideoClickRef.current) return;
+                  handleTogglePlay();
+                }}
+              />
+
+              {/* Floating Media-Player Vertical Volume (Right) & Brightness (Left) HUD Widget */}
+              <PlayerGestureHud
+                activeKind={activeHud}
+                volume={volume}
+                isMuted={isMuted}
+                brightness={brightness}
+                onChangeVolume={(next) => applyVolumeValue(next)}
+                onChangeBrightness={(next) => applyBrightnessValue(next)}
+                onDragStateChange={handleHudDragStateChange}
               />
 
               {/* Layer 2: In-Browser Whisper AI Live Translate Caption Overlay */}
@@ -1465,14 +1769,15 @@ export function HybridPlayer({
               {/* Minimalist Cinematic HLS Controls Bar */}
               {!signalLost && phase !== 'error' && (
                 <div
-                  className={`absolute inset-x-0 bottom-0 flex flex-col justify-end bg-gradient-to-t from-black/92 via-black/50 to-transparent px-4 pb-3.5 pt-12 transition-opacity duration-200 ${
+                  data-player-controls="true"
+                  className={`absolute inset-x-0 bottom-0 flex flex-col justify-end bg-gradient-to-t from-black/92 via-black/50 to-transparent px-2.5 pb-2 pt-8 transition-opacity duration-200 sm:px-4 sm:pb-3.5 sm:pt-12 ${
                     ccMenuOpen || qualityMenuOpen || phase === 'paused' || isBehindLive
                       ? 'opacity-100'
                       : 'opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100'
                   }`}
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[#F4F4F5] sm:gap-3">
-                    <div className="flex items-center gap-1.5 sm:gap-2.5">
+                  <div className="flex items-center justify-between gap-1.5 text-[#F4F4F5] sm:gap-3">
+                    <div className="flex min-w-0 items-center gap-1 sm:gap-2.5">
                       {hasPrevChannel && onPrevChannel && (
                         <button
                           type="button"
@@ -1491,12 +1796,12 @@ export function HybridPlayer({
                         aria-label={
                           phase === 'playing' ? 'Pause stream' : 'Play stream'
                         }
-                        className="flex h-9 w-9 items-center justify-center rounded-md border border-white/15 bg-[#101014]/75 text-[#F4F4F5] backdrop-blur-sm transition-colors duration-200 hover:border-white/35 hover:bg-[#1B1B23] focus-visible:outline-2 focus-visible:outline-[#D51D45]"
+                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-white/15 bg-[#101014]/75 text-[#F4F4F5] backdrop-blur-sm transition-colors duration-200 hover:border-white/35 hover:bg-[#1B1B23] focus-visible:outline-2 focus-visible:outline-[#D51D45] sm:h-9 sm:w-9"
                       >
                         {phase === 'playing' ? (
-                          <Pause className="h-4 w-4" aria-hidden="true" />
+                          <Pause className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true" />
                         ) : (
-                          <Play className="h-4 w-4" aria-hidden="true" />
+                          <Play className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true" />
                         )}
                       </button>
 
@@ -1514,14 +1819,18 @@ export function HybridPlayer({
 
                       <button
                         type="button"
-                        onClick={handleToggleMute}
+                        onClick={() => {
+                          handleToggleMute();
+                          revealHud('volume', 1150);
+                        }}
                         aria-label={isMuted ? 'Unmute stream' : 'Mute stream'}
-                        className="flex h-9 w-9 items-center justify-center rounded-md border border-white/15 bg-[#101014]/75 text-[#F4F4F5] backdrop-blur-sm transition-colors duration-200 hover:border-white/35 hover:bg-[#1B1B23] focus-visible:outline-2 focus-visible:outline-[#D51D45]"
+                        title="Mute / Volume (slide right side of screen)"
+                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-white/15 bg-[#101014]/75 text-[#F4F4F5] backdrop-blur-sm transition-colors duration-200 hover:border-white/35 hover:bg-[#1B1B23] focus-visible:outline-2 focus-visible:outline-[#D51D45] sm:h-9 sm:w-9"
                       >
                         {isMuted || volume === 0 ? (
-                          <VolumeX className="h-4 w-4" aria-hidden="true" />
+                          <VolumeX className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true" />
                         ) : (
-                          <Volume2 className="h-4 w-4" aria-hidden="true" />
+                          <Volume2 className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true" />
                         )}
                       </button>
 
@@ -1531,15 +1840,56 @@ export function HybridPlayer({
                           type="range"
                           min={0}
                           max={1}
-                          step={0.05}
+                          step={0.02}
                           value={isMuted ? 0 : volume}
                           onChange={(e) => {
-                            const next = Number(e.target.value);
-                            setVolume(next);
-                            if (next > 0 && isMuted) setIsMuted(false);
+                            applyVolumeValue(Number(e.target.value), 1200);
                           }}
                           aria-label="Volume level"
+                          data-testid="control-volume-slider"
                           className="h-1 w-20 cursor-pointer accent-[#D51D45]"
+                        />
+                      </label>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (activeHud === 'brightness') {
+                            setActiveHud(null);
+                          } else {
+                            revealHud('brightness', 2600);
+                          }
+                        }}
+                        onDoubleClick={() =>
+                          applyBrightnessValue(DEFAULT_BRIGHTNESS, 1150)
+                        }
+                        aria-label={`Brightness ${Math.round(brightness * 100)}%`}
+                        title="Brightness (slide left side of screen · double-click to reset)"
+                        data-testid="brightness-control-button"
+                        className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md border backdrop-blur-sm transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-[#D51D45] sm:h-9 sm:w-9 ${
+                          activeHud === 'brightness' ||
+                          Math.abs(brightness - DEFAULT_BRIGHTNESS) > 0.01
+                            ? 'border-amber-400/70 bg-amber-500/20 text-amber-300'
+                            : 'border-white/15 bg-[#101014]/75 text-[#F4F4F5] hover:border-white/35 hover:bg-[#1B1B23]'
+                        }`}
+                      >
+                        <Sun className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true" />
+                      </button>
+
+                      <label className="hidden items-center gap-2 lg:flex">
+                        <span className="sr-only">Brightness</span>
+                        <input
+                          type="range"
+                          min={MIN_BRIGHTNESS}
+                          max={MAX_BRIGHTNESS}
+                          step={0.02}
+                          value={brightness}
+                          onChange={(e) => {
+                            applyBrightnessValue(Number(e.target.value), 1200);
+                          }}
+                          aria-label="Brightness level"
+                          data-testid="control-brightness-slider"
+                          className="h-1 w-16 cursor-pointer accent-amber-400"
                         />
                       </label>
 
@@ -1550,10 +1900,11 @@ export function HybridPlayer({
                           onClick={handleJumpToLive}
                           data-testid="jump-to-live-button"
                           title="Jump forward to the live broadcast (L)"
-                          className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-md bg-[#D51D45] px-3 text-xs font-semibold text-white transition-colors duration-200 hover:bg-[#F02D58] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+                          className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-md bg-[#D51D45] px-2 text-[11px] font-semibold text-white transition-colors duration-200 hover:bg-[#F02D58] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white sm:h-9 sm:gap-1.5 sm:px-3 sm:text-xs"
                         >
-                          <FastForward className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-                          <span>Back to Live</span>
+                          <FastForward className="h-3 w-3 fill-current sm:h-3.5 sm:w-3.5" aria-hidden="true" />
+                          <span className="sm:hidden">Live</span>
+                          <span className="hidden sm:inline">Back to Live</span>
                           {behindLiveSeconds > 0 && (
                             <span className="hidden font-mono text-[11px] tabular-nums text-white/85 sm:inline">
                               -{behindLiveSeconds}s
@@ -1563,7 +1914,7 @@ export function HybridPlayer({
                       )}
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex shrink-0 items-center gap-1 sm:gap-2">
                       {/* 3-Layer Captions & Live Translation (CC) Menu */}
                       <div className="relative">
                         <button
@@ -1575,14 +1926,14 @@ export function HybridPlayer({
                           aria-expanded={ccMenuOpen}
                           aria-label="Captions and live translation"
                           data-testid="cc-menu-button"
-                          className={`inline-flex h-9 items-center gap-1.5 rounded-md border px-2.5 font-mono text-xs backdrop-blur-sm transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-[#D51D45] ${
+                          className={`inline-flex h-8 items-center gap-1 rounded-md border px-2 font-mono text-xs backdrop-blur-sm transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-[#D51D45] sm:h-9 sm:gap-1.5 sm:px-2.5 ${
                             liveTranslate.enabled || activeSubtitleTrack >= 0
                               ? 'border-[#D51D45] bg-[#D51D45] text-white'
                               : 'border-white/15 bg-[#101014]/75 text-[#F4F4F5] hover:border-white/35 hover:bg-[#1B1B23]'
                           }`}
                         >
                           <Subtitles className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>CC</span>
+                          <span className="hidden sm:inline">CC</span>
                         </button>
 
                         {ccMenuOpen && (
@@ -1771,13 +2122,13 @@ export function HybridPlayer({
                           }}
                           aria-expanded={qualityMenuOpen}
                           aria-label="Stream quality"
-                          className="inline-flex h-9 items-center gap-1.5 rounded-md border border-white/15 bg-[#101014]/75 px-2.5 font-mono text-xs tabular-nums text-[#F4F4F5] backdrop-blur-sm transition-colors duration-200 hover:border-white/35 hover:bg-[#1B1B23] focus-visible:outline-2 focus-visible:outline-[#D51D45]"
+                          className="inline-flex h-8 items-center gap-1 rounded-md border border-white/15 bg-[#101014]/75 px-2 font-mono text-xs tabular-nums text-[#F4F4F5] backdrop-blur-sm transition-colors duration-200 hover:border-white/35 hover:bg-[#1B1B23] focus-visible:outline-2 focus-visible:outline-[#D51D45] sm:h-9 sm:gap-1.5 sm:px-2.5"
                         >
                           <SlidersHorizontal
                             className="h-3.5 w-3.5"
                             aria-hidden="true"
                           />
-                          <span>{activeQualityLabel}</span>
+                          <span className="hidden sm:inline">{activeQualityLabel}</span>
                         </button>
 
                         {qualityMenuOpen && (
@@ -1832,7 +2183,7 @@ export function HybridPlayer({
                           type="button"
                           onClick={handleTogglePiP}
                           aria-label="Picture in Picture"
-                          className="flex h-9 w-9 items-center justify-center rounded-md border border-white/15 bg-[#101014]/75 text-[#F4F4F5] backdrop-blur-sm transition-colors duration-200 hover:border-white/35 hover:bg-[#1B1B23] focus-visible:outline-2 focus-visible:outline-[#D51D45]"
+                          className="hidden h-9 w-9 items-center justify-center rounded-md border border-white/15 bg-[#101014]/75 text-[#F4F4F5] backdrop-blur-sm transition-colors duration-200 hover:border-white/35 hover:bg-[#1B1B23] focus-visible:outline-2 focus-visible:outline-[#D51D45] sm:flex"
                         >
                           <PictureInPicture2
                             className="h-4 w-4"
@@ -1847,12 +2198,12 @@ export function HybridPlayer({
                         aria-label={
                           isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'
                         }
-                        className="flex h-9 w-9 items-center justify-center rounded-md border border-white/15 bg-[#101014]/75 text-[#F4F4F5] backdrop-blur-sm transition-colors duration-200 hover:border-white/35 hover:bg-[#1B1B23] focus-visible:outline-2 focus-visible:outline-[#D51D45]"
+                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-white/15 bg-[#101014]/75 text-[#F4F4F5] backdrop-blur-sm transition-colors duration-200 hover:border-white/35 hover:bg-[#1B1B23] focus-visible:outline-2 focus-visible:outline-[#D51D45] sm:h-9 sm:w-9"
                       >
                         {isFullscreen ? (
-                          <Minimize className="h-4 w-4" aria-hidden="true" />
+                          <Minimize className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true" />
                         ) : (
-                          <Maximize className="h-4 w-4" aria-hidden="true" />
+                          <Maximize className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true" />
                         )}
                       </button>
                     </div>
