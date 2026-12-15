@@ -33,12 +33,14 @@ interface WatchPageProps {
   allChannels: Channel[];
   sidebarChannels: Channel[];
   sidebarScope: SidebarGuideScope;
+  sidebarScopeCounts?: Partial<Record<SidebarGuideScope, number>>;
   sidebarLanguage: string;
   sidebarCountry: string;
   sidebarSearch: string;
   sidebarLanguageBuckets: LanguageFilterBucket[];
   sidebarCountryBuckets: CountryGuideBucket[];
   sidebarLoading: boolean;
+  sidebarSyncingAll?: boolean;
   sidebarError: string | null;
   proxyBaseUrl: string | null;
   relayKind: ProxyRelayKind;
@@ -81,12 +83,14 @@ export function WatchPage({
   allChannels,
   sidebarChannels,
   sidebarScope,
+  sidebarScopeCounts,
   sidebarLanguage,
   sidebarCountry,
   sidebarSearch,
   sidebarLanguageBuckets,
   sidebarCountryBuckets,
   sidebarLoading,
+  sidebarSyncingAll = false,
   sidebarError,
   proxyBaseUrl,
   relayKind,
@@ -317,6 +321,7 @@ export function WatchPage({
           activeChannelId={channel.id}
           channels={sidebarChannels}
           scope={sidebarScope}
+          scopeCounts={sidebarScopeCounts}
           selectedLanguage={sidebarLanguage}
           selectedCountry={sidebarCountry}
           searchQuery={sidebarSearch}
@@ -325,6 +330,7 @@ export function WatchPage({
           favoriteIds={favoriteIds}
           epgPrograms={epgPrograms}
           isLoading={sidebarLoading}
+          isSyncingAll={sidebarSyncingAll}
           error={sidebarError}
           onClose={() => setSidebarOpen(false)}
           onSelectScope={onSelectSidebarScope}

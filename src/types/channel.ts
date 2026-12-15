@@ -1,14 +1,16 @@
 export type ChannelCategory =
   | 'Featured'
   | 'Sports'
+  | 'Entertainment'
   | 'Documentary'
   | 'News'
   | 'Kids'
   | 'Animation'
   | 'Movies'
+  | 'Music'
   | 'Custom';
 
-export type DirectoryCategory = ChannelCategory;
+export type DirectoryCategory = 'All Channels' | ChannelCategory;
 
 export type PlayerSourceMode = 'direct' | 'proxied' | 'fallback';
 

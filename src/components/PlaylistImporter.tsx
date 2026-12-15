@@ -99,9 +99,15 @@ export function PlaylistImporter({
         }),
       });
 
-      const payload = await response.json();
-      if (!response.ok) {
-        throw new Error(payload?.error || 'Could not parse this M3U playlist.');
+      const contentType = response.headers.get('content-type') || '';
+      const payload = contentType.includes('application/json')
+        ? await response.json()
+        : null;
+      if (!response.ok || !payload) {
+        throw new Error(
+          payload?.error ||
+            `Could not parse this M3U playlist (HTTP ${response.status}).`,
+        );
       }
 
       onM3uImportSuccess(payload.playlist, payload.channels);
@@ -163,10 +169,14 @@ export function PlaylistImporter({
         }),
       });
 
-      const payload = await response.json();
-      if (!response.ok) {
+      const contentType = response.headers.get('content-type') || '';
+      const payload = contentType.includes('application/json')
+        ? await response.json()
+        : null;
+      if (!response.ok || !payload) {
         throw new Error(
-          payload?.error || 'Failed to authenticate with Xtream Codes server.',
+          payload?.error ||
+            `Failed to authenticate with Xtream Codes server (HTTP ${response.status}).`,
         );
       }
 

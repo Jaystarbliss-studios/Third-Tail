@@ -2,11 +2,11 @@ import { useMemo } from 'react';
 import {
   Globe2,
   Languages,
+  LayoutGrid,
   Loader2,
   Play,
   RotateCcw,
   Search,
-  ShieldAlert,
   Star,
   X,
 } from 'lucide-react';
@@ -23,14 +23,17 @@ import { lookupEpgForChannel } from '../lib/epgParser';
 export type SidebarGuideScope = DirectoryCategory | 'Favorites' | 'Geo-Restricted';
 
 const SIDEBAR_SCOPES: SidebarGuideScope[] = [
+  'All Channels',
   'Featured',
   'Favorites',
-  'News',
   'Sports',
+  'News',
+  'Entertainment',
+  'Movies',
   'Documentary',
   'Kids',
   'Animation',
-  'Movies',
+  'Music',
   'Custom',
   'Geo-Restricted',
 ];
@@ -40,6 +43,7 @@ interface WatchSidebarProps {
   activeChannelId: string;
   channels: Channel[];
   scope: SidebarGuideScope;
+  scopeCounts?: Partial<Record<SidebarGuideScope, number>>;
   selectedLanguage: string;
   selectedCountry: string;
   searchQuery: string;
@@ -48,6 +52,7 @@ interface WatchSidebarProps {
   favoriteIds: Set<string>;
   epgPrograms: EpgProgramMap;
   isLoading: boolean;
+  isSyncingAll?: boolean;
   error: string | null;
   onClose: () => void;
   onSelectScope: (scope: SidebarGuideScope) => void;
@@ -61,15 +66,16 @@ interface WatchSidebarProps {
 
 /**
  * Collapsible TV Channel Guide Sidebar for the dedicated Watch Page.
- * Lets viewers scroll through channels, switch categories, filter by spoken
- * language or broadcaster country, and tune straight into another stream
- * without leaving the TV screen.
+ * Provides clean Category, Language, and Country dropdown filters plus instant
+ * search so viewers can switch categories or languages effortlessly without
+ * leaving live TV playback.
  */
 export function WatchSidebar({
   isOpen,
   activeChannelId,
   channels,
   scope,
+  scopeCounts = {},
   selectedLanguage,
   selectedCountry,
   searchQuery,
@@ -78,6 +84,7 @@ export function WatchSidebar({
   favoriteIds,
   epgPrograms,
   isLoading,
+  isSyncingAll = false,
   error,
   onClose,
   onSelectScope,
@@ -89,6 +96,7 @@ export function WatchSidebar({
   onRetry,
 }: WatchSidebarProps) {
   const hasActiveFilters =
+    scope !== 'All Channels' ||
     selectedLanguage !== 'ALL' ||
     selectedCountry !== 'ALL' ||
     searchQuery.trim().length > 0;
@@ -106,13 +114,19 @@ export function WatchSidebar({
     >
       {/* Sidebar Header */}
       <div className="flex items-center justify-between gap-2 border-b border-[#292930] px-4 py-3">
-        <div className="flex items-baseline gap-2">
+        <div className="flex items-center gap-2">
           <h2 className="font-display text-sm font-bold tracking-tight text-[#F4F4F5]">
             Channel Guide
           </h2>
           <span className="font-mono text-[11px] tabular-nums text-[#71717A]">
             {channels.length}
           </span>
+          {isSyncingAll && (
+            <Loader2
+              className="h-3 w-3 animate-spin text-[#D51D45]"
+              aria-label="Loading full channel lineup"
+            />
+          )}
         </div>
         <button
           type="button"
@@ -124,41 +138,10 @@ export function WatchSidebar({
         </button>
       </div>
 
-      {/* Category / Scope Strip */}
-      <div
-        role="tablist"
-        aria-label="Guide categories"
-        className="no-scrollbar flex items-center gap-1.5 overflow-x-auto border-b border-[#292930] px-3 py-2.5"
-      >
-        {SIDEBAR_SCOPES.map((item) => {
-          const isSelected = scope === item;
-          return (
-            <button
-              key={item}
-              type="button"
-              role="tab"
-              aria-selected={isSelected}
-              data-testid={`sidebar-scope-${item}`}
-              onClick={() => onSelectScope(item)}
-              className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors ${
-                isSelected
-                  ? 'border-[#D51D45] bg-[#D51D45] text-white'
-                  : 'border-[#292930] bg-[#17171E] text-[#A1A1AA] hover:border-[#3F3F4A] hover:text-[#F4F4F5]'
-              }`}
-            >
-              {item === 'Geo-Restricted' && (
-                <ShieldAlert className="h-3 w-3" aria-hidden="true" />
-              )}
-              <span>{item}</span>
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Sidebar Filter Controls: Quick Filter + Language Picker + Country Picker */}
-      <div className="space-y-2 border-b border-[#292930] bg-[#101016] px-3 py-2.5">
+      {/* Sidebar Filter Controls: Quick Filter + Category Dropdown + Language & Country Dropdowns */}
+      <div className="space-y-2 border-b border-[#292930] bg-[#101016] px-3 py-3">
         {/* Quick Filter Input */}
-        <div className="flex h-8 items-center rounded-md border border-[#292930] bg-[#17171E] px-2.5 transition-colors focus-within:border-[#D51D45]">
+        <div className="flex h-9 items-center rounded-md border border-[#292930] bg-[#17171E] px-2.5 transition-colors focus-within:border-[#D51D45]">
           <Search
             className="pointer-events-none h-3.5 w-3.5 shrink-0 text-[#71717A]"
             aria-hidden="true"
@@ -172,7 +155,7 @@ export function WatchSidebar({
             type="search"
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
-            placeholder="Filter list by name or #101..."
+            placeholder="Filter by name, language, or #301..."
             className="h-full w-full min-w-0 bg-transparent px-2 text-xs text-[#F4F4F5] placeholder:text-[#71717A] focus:outline-none"
           />
           {searchQuery && (
@@ -187,9 +170,40 @@ export function WatchSidebar({
           )}
         </div>
 
+        {/* Category Dropdown Picker (replaces clipped horizontal strip) */}
+        <div className="relative flex h-9 items-center rounded-md border border-[#292930] bg-[#17171E] px-2.5 transition-colors focus-within:border-[#D51D45]">
+          <LayoutGrid
+            className="pointer-events-none mr-2 h-3.5 w-3.5 shrink-0 text-[#D51D45]"
+            aria-hidden="true"
+          />
+          <label htmlFor="sidebar-category-select" className="sr-only">
+            Filter by category
+          </label>
+          <select
+            id="sidebar-category-select"
+            data-testid="sidebar-category-select"
+            value={scope}
+            onChange={(e) => onSelectScope(e.target.value as SidebarGuideScope)}
+            className="h-full w-full min-w-0 cursor-pointer bg-transparent text-xs font-medium text-[#F4F4F5] focus:outline-none"
+          >
+            {SIDEBAR_SCOPES.map((item) => {
+              const count = scopeCounts[item];
+              return (
+                <option
+                  key={item}
+                  value={item}
+                  className="bg-[#101014] text-[#F4F4F5]"
+                >
+                  {typeof count === 'number' ? `${item} (${count})` : item}
+                </option>
+              );
+            })}
+          </select>
+        </div>
+
         {/* Language & Country Dropdown Pickers */}
         <div className="grid grid-cols-2 gap-2">
-          <div className="relative flex h-8 items-center rounded-md border border-[#292930] bg-[#17171E] px-2 transition-colors focus-within:border-[#D51D45]">
+          <div className="relative flex h-9 items-center rounded-md border border-[#292930] bg-[#17171E] px-2 transition-colors focus-within:border-[#D51D45]">
             <Languages
               className="pointer-events-none mr-1.5 h-3.5 w-3.5 shrink-0 text-[#D51D45]"
               aria-hidden="true"
@@ -219,7 +233,7 @@ export function WatchSidebar({
             </select>
           </div>
 
-          <div className="relative flex h-8 items-center rounded-md border border-[#292930] bg-[#17171E] px-2 transition-colors focus-within:border-[#D51D45]">
+          <div className="relative flex h-9 items-center rounded-md border border-[#292930] bg-[#17171E] px-2 transition-colors focus-within:border-[#D51D45]">
             <Globe2
               className="pointer-events-none mr-1.5 h-3.5 w-3.5 shrink-0 text-[#D51D45]"
               aria-hidden="true"
@@ -251,7 +265,7 @@ export function WatchSidebar({
         </div>
 
         {hasActiveFilters && (
-          <div className="flex items-center justify-between text-[11px] text-[#71717A]">
+          <div className="flex items-center justify-between pt-0.5 text-[11px] text-[#71717A]">
             <span>
               Showing {channels.length}{' '}
               {channels.length === 1 ? 'channel' : 'channels'}
@@ -259,6 +273,7 @@ export function WatchSidebar({
             <button
               type="button"
               onClick={() => {
+                onSelectScope('All Channels');
                 onSelectLanguage('ALL');
                 onSelectCountry('ALL');
                 onSearchChange('');

@@ -1,51 +1,83 @@
 import type { Channel, ChannelCategory } from '../types/channel';
 
 export type DynamicFeedKey =
-  | 'sports'
-  | 'documentary'
   | 'news'
+  | 'sports'
+  | 'entertainment'
+  | 'movies'
+  | 'documentary'
   | 'kids'
   | 'animation'
-  | 'movies';
+  | 'music';
 
 export interface IptvFeedDefinition {
   key: DynamicFeedKey;
   label: ChannelCategory;
   url: string;
+  limit: number;
 }
 
 export const IPTV_CATEGORY_FEEDS: Record<DynamicFeedKey, IptvFeedDefinition> = {
-  sports: {
-    key: 'sports',
-    label: 'Sports',
-    url: 'https://iptv-org.github.io/iptv/categories/sports.m3u',
-  },
-  documentary: {
-    key: 'documentary',
-    label: 'Documentary',
-    url: 'https://iptv-org.github.io/iptv/categories/documentary.m3u',
-  },
   news: {
     key: 'news',
     label: 'News',
     url: 'https://iptv-org.github.io/iptv/categories/news.m3u',
+    limit: 90,
   },
-  kids: {
-    key: 'kids',
-    label: 'Kids',
-    url: 'https://iptv-org.github.io/iptv/categories/kids.m3u',
+  sports: {
+    key: 'sports',
+    label: 'Sports',
+    url: 'https://iptv-org.github.io/iptv/categories/sports.m3u',
+    limit: 90,
   },
-  animation: {
-    key: 'animation',
-    label: 'Animation',
-    url: 'https://iptv-org.github.io/iptv/categories/animation.m3u',
+  entertainment: {
+    key: 'entertainment',
+    label: 'Entertainment',
+    url: 'https://iptv-org.github.io/iptv/categories/entertainment.m3u',
+    limit: 90,
   },
   movies: {
     key: 'movies',
     label: 'Movies',
     url: 'https://iptv-org.github.io/iptv/categories/movies.m3u',
+    limit: 90,
+  },
+  documentary: {
+    key: 'documentary',
+    label: 'Documentary',
+    url: 'https://iptv-org.github.io/iptv/categories/documentary.m3u',
+    limit: 90,
+  },
+  kids: {
+    key: 'kids',
+    label: 'Kids',
+    url: 'https://iptv-org.github.io/iptv/categories/kids.m3u',
+    limit: 45,
+  },
+  animation: {
+    key: 'animation',
+    label: 'Animation',
+    url: 'https://iptv-org.github.io/iptv/categories/animation.m3u',
+    limit: 45,
+  },
+  music: {
+    key: 'music',
+    label: 'Music',
+    url: 'https://iptv-org.github.io/iptv/categories/music.m3u',
+    limit: 45,
   },
 };
+
+export const ALL_DYNAMIC_FEED_KEYS: DynamicFeedKey[] = [
+  'news',
+  'sports',
+  'entertainment',
+  'movies',
+  'documentary',
+  'kids',
+  'animation',
+  'music',
+];
 
 export function isDynamicFeedKey(value: string): value is DynamicFeedKey {
   return value in IPTV_CATEGORY_FEEDS;
@@ -170,16 +202,35 @@ export interface SplitCategoryFeedResult {
  *   without inferring permitted viewing territories.
  * - Deduplicates by stream URL, prioritizes HTTPS ahead of HTTP, and caps each bucket at `limit`.
  */
+const MAJOR_NETWORK_PRIORITY_PATTERN =
+  /\b(fifa\+|fifa|bein|cbs sports|golazo|red bull|africa 24|africanews|eurosport|dazn|fubo|nfl|nba|mlb|nhl|pga|cricket|tennis|motorsport|tna wrestling|wrestling|bellator|pfl mma|fightbox|bbc|sky news|cbs news|bloomberg|euronews|france 24|al jazeera|dw |abc news|nbc news|cnn|history|curiosity|discovery|asharq discovery|nat geo|national geographic|wildearth|terra mater|inwild|love nature|naturetime|animal planet|pluto tv animals|pluto tv nature|pluto tv science|smithsonian|bet |mtv|comedy central|trace |pluto tv|rakuten|nickelodeon|nick jr|cartoonito|cartoon network|anime|artflix|24 hour free movies|50 cent|cine action|mbc |1kzn|sabc|channels tv|tvc)\b/i;
+
+const RELIABLE_CDN_PATTERN =
+  /(amagi\.tv|akamaized\.net|cloudfront\.net|dai\.google\.com|wurl\.tv|wurl\.com|cbsnstream|jmp2\.uk|infomaniak\.com|getaj\.net|france24\.com|mux\.dev|itworkscdn\.net)/i;
+
+function scoreChannelQuality(channel: Channel): number {
+  let score = 0;
+  const name = channel.name || '';
+  const url = (channel.streamUrl || '').toLowerCase();
+
+  if (url.startsWith('https://')) score += 40;
+  if (RELIABLE_CDN_PATTERN.test(url)) score += 30;
+  if (MAJOR_NETWORK_PRIORITY_PATTERN.test(name)) score += 50;
+  if (/\b(1080p|720p|hd)\b/i.test(name)) score += 10;
+  if (channel.logoUrl) score += 5;
+  if (channel.tvgId) score += 5;
+  return score;
+}
+
 export function curateCategoryFeedChannelsSplit(
   channels: Channel[],
   targetCategory: ChannelCategory,
-  limit: number = 100,
+  limit: number = 90,
 ): SplitCategoryFeedResult {
   const seenUrls = new Set<string>();
-  const globalHttps: Channel[] = [];
-  const globalHttp: Channel[] = [];
-  const geoHttps: Channel[] = [];
-  const geoHttp: Channel[] = [];
+  const seenNames = new Set<string>();
+  const globalChannels: Channel[] = [];
+  const geoChannels: Channel[] = [];
 
   for (const ch of channels) {
     const url = ch.streamUrl?.trim();
@@ -191,22 +242,33 @@ export function curateCategoryFeedChannelsSplit(
       continue;
     }
 
-    // Exclude obvious non-HLS broken entries or placeholder local hosts
+    // Exclude non-HLS streams (DASH .mpd, images, local hosts) so hls.js only receives playable HLS
     const lowerUrl = url.toLowerCase();
+    const urlPathOnly = lowerUrl.split('?')[0];
     if (
       lowerUrl.includes('localhost') ||
       lowerUrl.includes('127.0.0.1') ||
-      lowerUrl.endsWith('.jpg') ||
-      lowerUrl.endsWith('.png')
+      urlPathOnly.endsWith('.mpd') ||
+      lowerUrl.includes('format=mpd') ||
+      urlPathOnly.endsWith('.jpg') ||
+      urlPathOnly.endsWith('.png')
     ) {
       continue;
     }
+
+    const isHttps = lowerUrl.startsWith('https://');
+    const isHttp = lowerUrl.startsWith('http://');
+    if (!isHttps && !isHttp) continue;
 
     if (seenUrls.has(url)) continue;
     seenUrls.add(url);
 
     const isGeoRestricted = Boolean(ch.isGeoRestricted || isGeoBlockedChannel(rawName));
     const cleanName = stripGeoBlockedLabel(rawName) || rawName;
+    const dedupeNameKey = `${isGeoRestricted ? 'geo' : 'pub'}:${cleanName.toLowerCase()}`;
+    if (seenNames.has(dedupeNameKey)) continue;
+    seenNames.add(dedupeNameKey);
+
     const originCountryCode =
       ch.originCountryCode || ch.countryCode || extractCountryCode(ch.tvgId);
     const originCountryName =
@@ -232,22 +294,25 @@ export function curateCategoryFeedChannelsSplit(
       originCountryName,
     };
 
-    const isHttps = lowerUrl.startsWith('https://');
-    const isHttp = lowerUrl.startsWith('http://');
-    if (!isHttps && !isHttp) continue;
-
     if (isGeoRestricted) {
-      if (isHttps) geoHttps.push(normalized);
-      else geoHttp.push(normalized);
+      geoChannels.push(normalized);
     } else {
-      if (isHttps) globalHttps.push(normalized);
-      else globalHttp.push(normalized);
+      globalChannels.push(normalized);
     }
   }
 
+  const sortByQuality = (a: Channel, b: Channel) => {
+    const diff = scoreChannelQuality(b) - scoreChannelQuality(a);
+    if (diff !== 0) return diff;
+    return a.name.localeCompare(b.name);
+  };
+
+  globalChannels.sort(sortByQuality);
+  geoChannels.sort(sortByQuality);
+
   return {
-    channels: [...globalHttps, ...globalHttp].slice(0, limit),
-    geoRestrictedChannels: [...geoHttps, ...geoHttp].slice(0, limit),
+    channels: globalChannels.slice(0, limit),
+    geoRestrictedChannels: geoChannels.slice(0, Math.min(limit, 50)),
   };
 }
 

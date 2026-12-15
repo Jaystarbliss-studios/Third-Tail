@@ -12,13 +12,16 @@ import {
 } from './channelGuide';
 
 export const DIRECTORY_CATEGORIES: DirectoryCategory[] = [
+  'All Channels',
   'Featured',
   'Sports',
-  'Documentary',
   'News',
+  'Entertainment',
+  'Movies',
+  'Documentary',
   'Kids',
   'Animation',
-  'Movies',
+  'Music',
   'Custom',
 ];
 
@@ -68,7 +71,9 @@ export function filterChannels(params: {
     }
 
     if (view === 'discover' && !preScopedCategory) {
-      if (category === 'Featured' && !channel.featured) {
+      if (category === 'All Channels') {
+        // Keep all globally playable channels
+      } else if (category === 'Featured' && !channel.featured) {
         return false;
       } else if (category === 'Custom' && !channel.playlistId) {
         return false;

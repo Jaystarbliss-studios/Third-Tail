@@ -1,0 +1,86 @@
+[build]
+  command = "npm run build"
+  publish = "dist"
+  functions = "netlify/functions"
+
+[functions]
+  node_bundler = "esbuild"
+
+# Ensure social preview images and PWA manifest/service worker serve with clean headers
+[[headers]]
+  for = "/og-preview.jpg"
+  [headers.values]
+    Cache-Control = "public, max-age=86400"
+    Access-Control-Allow-Origin = "*"
+
+[[headers]]
+  for = "/og-logo.jpg"
+  [headers.values]
+    Cache-Control = "public, max-age=86400"
+    Access-Control-Allow-Origin = "*"
+
+[[headers]]
+  for = "/manifest.webmanifest"
+  [headers.values]
+    Content-Type = "application/manifest+json; charset=utf-8"
+    Cache-Control = "public, max-age=3600"
+
+[[headers]]
+  for = "/sw.js"
+  [headers.values]
+    Cache-Control = "no-cache"
+
+# Route all /api/* endpoints to Netlify Functions v2 BEFORE the SPA fallback
+[[redirects]]
+  from = "/api/hls-proxy/status"
+  to = "/.netlify/functions/hls-proxy-status"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/hls-proxy"
+  to = "/.netlify/functions/hls-proxy"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/all-channels"
+  to = "/.netlify/functions/all-channels"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/category-feed"
+  to = "/.netlify/functions/category-feed"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/epg"
+  to = "/.netlify/functions/epg"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/parse-m3u"
+  to = "/.netlify/functions/parse-m3u"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/xtream/epg"
+  to = "/.netlify/functions/xtream-epg"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/xtream"
+  to = "/.netlify/functions/xtream"
+  status = 200
+  force = true
+
+# SPA client-side routes (e.g. /watch/101, /watch/129)
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200

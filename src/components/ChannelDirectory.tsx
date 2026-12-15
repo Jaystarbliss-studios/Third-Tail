@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import {
   ArrowUpDown,
-  Globe,
+  Globe2,
   Languages,
+  LayoutGrid,
   Loader2,
   Play,
   RefreshCw,
@@ -24,11 +25,13 @@ import { DIRECTORY_CATEGORIES } from '../lib/channelFilters';
 import {
   formatChannelNumber,
   resolveChannelLanguage,
+  type CountryGuideBucket,
   type LanguageFilterBucket,
 } from '../lib/channelGuide';
 import { lookupEpgForChannel } from '../lib/epgParser';
 import { getPlayerModeDescription } from '../lib/playerDiagnostics';
 import {
+  ALL_DYNAMIC_FEED_KEYS,
   IPTV_CATEGORY_FEEDS,
   type CountryFilterBucket,
   type DynamicFeedKey,
@@ -53,6 +56,8 @@ interface ChannelDirectoryProps {
   categoryCounts: Partial<Record<DirectoryCategory, number>>;
   languageBuckets: LanguageFilterBucket[];
   selectedLanguage: string;
+  countryBuckets: CountryGuideBucket[];
+  selectedCountry: string;
   sortBy: ChannelSortOrder;
   vpnMode: boolean;
   vpnCategory: DynamicFeedKey;
@@ -63,11 +68,13 @@ interface ChannelDirectoryProps {
   detectedRegion: DetectedVpnRegionState;
   epgPrograms: EpgProgramMap;
   isLoadingCategory: boolean;
+  isSyncingAllFeeds?: boolean;
   categoryError: string | null;
   searchQuery: string;
   favoriteIds: Set<string>;
   onSelectCategory: (category: DirectoryCategory) => void;
   onSelectLanguage: (language: string) => void;
+  onSelectCountry: (country: string) => void;
   onSortChange: (sortBy: ChannelSortOrder) => void;
   onEnterVpnMode: () => void;
   onSelectVpnCategory: (key: DynamicFeedKey) => void;
@@ -81,14 +88,7 @@ interface ChannelDirectoryProps {
   onSwitchToDiscover: () => void;
 }
 
-const VPN_FEED_KEYS: DynamicFeedKey[] = [
-  'news',
-  'sports',
-  'documentary',
-  'kids',
-  'animation',
-  'movies',
-];
+const VPN_CATEGORY_VALUE = '__VPN__';
 
 function ChannelAvatar({ channel }: { channel: Channel }) {
   const [imgFailed, setImgFailed] = useState(false);
@@ -136,6 +136,8 @@ export function ChannelDirectory({
   categoryCounts,
   languageBuckets,
   selectedLanguage,
+  countryBuckets,
+  selectedCountry,
   sortBy,
   vpnMode,
   vpnCategory,
@@ -146,11 +148,13 @@ export function ChannelDirectory({
   detectedRegion,
   epgPrograms,
   isLoadingCategory,
+  isSyncingAllFeeds = false,
   categoryError,
   searchQuery,
   favoriteIds,
   onSelectCategory,
   onSelectLanguage,
+  onSelectCountry,
   onSortChange,
   onEnterVpnMode,
   onSelectVpnCategory,
@@ -172,38 +176,241 @@ export function ChannelDirectory({
     activeChannelFallback,
   );
 
+  const hasActiveFilters =
+    vpnMode ||
+    selectedCategory !== 'All Channels' ||
+    selectedLanguage !== 'ALL' ||
+    selectedCountry !== 'ALL' ||
+    selectedVpnCountry !== 'ALL' ||
+    searchQuery.trim().length > 0;
+
   return (
     <section
       aria-labelledby="directory-heading"
       className="mx-auto w-full max-w-7xl px-4 pb-20 pt-10 sm:px-6 lg:px-10"
     >
-      {/* Top Utility Row: Bold Section Title + Sort Selector + Dark Cinematic Search Input */}
-      <div className="flex flex-col justify-between gap-4 pb-5 md:flex-row md:items-center">
+      {/* Top Row: Bold Section Title + Channel Count + Search Input */}
+      <div className="flex flex-col justify-between gap-4 pb-5 md:flex-row md:items-end">
         <div>
-          <h2
-            id="directory-heading"
-            className="font-display text-lg font-bold tracking-tight text-[#F4F4F5] sm:text-xl"
-          >
-            {view === 'favorites'
-              ? 'Saved Channels'
-              : vpnMode
-                ? 'Geo-Restricted Catalogue'
-                : 'Channel Directory'}
-          </h2>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h2
+              id="directory-heading"
+              className="font-display text-lg font-bold tracking-tight text-[#F4F4F5] sm:text-xl"
+            >
+              {view === 'favorites'
+                ? 'Saved Channels'
+                : vpnMode
+                  ? 'Geo-Restricted Catalogue'
+                  : 'Channel Directory'}
+            </h2>
+            <span
+              data-testid="directory-result-count"
+              className="font-mono text-xs tabular-nums text-[#71717A]"
+            >
+              {channels.length} {channels.length === 1 ? 'channel' : 'channels'}
+            </span>
+            {isSyncingAllFeeds && (
+              <span className="inline-flex items-center gap-1.5 text-xs text-[#A1A1AA]">
+                <Loader2
+                  className="h-3.5 w-3.5 animate-spin text-[#D51D45]"
+                  aria-hidden="true"
+                />
+                <span>Syncing full lineup...</span>
+              </span>
+            )}
+          </div>
           <p className="mt-0.5 text-xs text-[#71717A]">
             {view === 'favorites'
               ? 'Pinned channels saved locally in your browser'
               : vpnMode
                 ? 'Regional feeds marked with broadcaster geo-restrictions'
-                : 'Filter by language, sort the guide, or tune by 3-digit channel number'}
+                : 'Filter by category, broadcast language, or country — or search any 3-digit channel number'}
           </p>
         </div>
 
-        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
-          {/* Sort Selector */}
-          <div className="flex items-center gap-2 rounded-md border border-[#292930] bg-[#17171E] px-2.5 py-1.5">
+        {/* Minimalist Dark Search Input */}
+        <div className="relative flex h-10 w-full items-center rounded-md border border-[#292930] bg-[#17171E] px-3 transition-colors duration-200 focus-within:border-[#D51D45]/75 md:w-80">
+          <Search
+            className="pointer-events-none h-3.5 w-3.5 shrink-0 text-[#71717A]"
+            aria-hidden="true"
+          />
+          <label htmlFor="channel-search" className="sr-only">
+            Search channels
+          </label>
+          <input
+            id="channel-search"
+            type="search"
+            value={searchQuery}
+            onChange={(e) => onSearchChange(e.target.value)}
+            placeholder={
+              vpnMode
+                ? 'Search channel, language, or #851'
+                : 'Search name, language, or #301'
+            }
+            className="w-full border-0 bg-transparent px-2 text-sm text-[#F4F4F5] placeholder:text-[#71717A] focus:outline-none"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => onSearchChange('')}
+              aria-label="Clear channel search"
+              className="flex h-6 w-6 items-center justify-center rounded text-[#A1A1AA] transition-colors hover:bg-[#1B1B23] hover:text-[#F4F4F5]"
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Unified Dropdown Filter Toolbar: Category, Language, Country, Sort (zero horizontal scroll / zero clipped tabs) */}
+      <div
+        data-testid="directory-filter-bar"
+        className="border-y border-[#292930] bg-[#101016]/75 px-3 py-3 sm:px-4"
+      >
+        <div
+          className={`grid grid-cols-1 gap-2.5 sm:grid-cols-2 ${
+            view === 'discover' ? 'lg:grid-cols-4' : 'lg:grid-cols-3'
+          }`}
+        >
+          {/* Category Dropdown */}
+          {view === 'discover' && (
+            <div className="flex h-10 items-center rounded-md border border-[#292930] bg-[#17171E] px-3 transition-colors focus-within:border-[#D51D45]">
+              <LayoutGrid
+                className="pointer-events-none mr-2 h-3.5 w-3.5 shrink-0 text-[#D51D45]"
+                aria-hidden="true"
+              />
+              <label htmlFor="directory-category-select" className="sr-only">
+                Category
+              </label>
+              <select
+                id="directory-category-select"
+                data-testid="directory-category-select"
+                value={vpnMode ? VPN_CATEGORY_VALUE : selectedCategory}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === VPN_CATEGORY_VALUE) {
+                    onEnterVpnMode();
+                  } else {
+                    onSelectCategory(val as DirectoryCategory);
+                  }
+                }}
+                className="h-full w-full min-w-0 cursor-pointer bg-transparent text-xs font-medium text-[#F4F4F5] focus:outline-none"
+              >
+                {DIRECTORY_CATEGORIES.map((category) => {
+                  const count = categoryCounts[category];
+                  return (
+                    <option
+                      key={category}
+                      value={category}
+                      className="bg-[#101014] text-[#F4F4F5]"
+                    >
+                      {typeof count === 'number'
+                        ? `${category} (${count})`
+                        : category}
+                    </option>
+                  );
+                })}
+                <option
+                  value={VPN_CATEGORY_VALUE}
+                  className="bg-[#101014] text-[#F4F4F5]"
+                >
+                  {vpnTabCount !== null
+                    ? `Geo-Restricted (${vpnTabCount})`
+                    : 'Geo-Restricted'}
+                </option>
+              </select>
+            </div>
+          )}
+
+          {/* Language Dropdown */}
+          <div className="flex h-10 items-center rounded-md border border-[#292930] bg-[#17171E] px-3 transition-colors focus-within:border-[#D51D45]">
+            <Languages
+              className="pointer-events-none mr-2 h-3.5 w-3.5 shrink-0 text-[#D51D45]"
+              aria-hidden="true"
+            />
+            <label htmlFor="directory-language-select" className="sr-only">
+              Broadcast language
+            </label>
+            <select
+              id="directory-language-select"
+              data-testid="directory-language-select"
+              value={selectedLanguage}
+              onChange={(e) => onSelectLanguage(e.target.value)}
+              className="h-full w-full min-w-0 cursor-pointer bg-transparent text-xs font-medium text-[#F4F4F5] focus:outline-none"
+            >
+              <option value="ALL" className="bg-[#101014] text-[#F4F4F5]">
+                All Languages ({languageBuckets.length})
+              </option>
+              {languageBuckets.map((bucket) => (
+                <option
+                  key={bucket.language}
+                  value={bucket.language}
+                  className="bg-[#101014] text-[#F4F4F5]"
+                >
+                  {bucket.language} ({bucket.count})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Country Dropdown */}
+          <div className="flex h-10 items-center rounded-md border border-[#292930] bg-[#17171E] px-3 transition-colors focus-within:border-[#D51D45]">
+            <Globe2
+              className="pointer-events-none mr-2 h-3.5 w-3.5 shrink-0 text-[#D51D45]"
+              aria-hidden="true"
+            />
+            <label htmlFor="directory-country-select" className="sr-only">
+              Country
+            </label>
+            {vpnMode ? (
+              <select
+                id="directory-country-select"
+                data-testid="directory-country-select"
+                value={selectedVpnCountry}
+                onChange={(e) => onSelectVpnCountry(e.target.value)}
+                className="h-full w-full min-w-0 cursor-pointer bg-transparent text-xs font-medium text-[#F4F4F5] focus:outline-none"
+              >
+                <option value="ALL" className="bg-[#101014] text-[#F4F4F5]">
+                  All Origin Countries ({vpnTotalInCategory})
+                </option>
+                {vpnCountryBuckets.map((bucket) => (
+                  <option
+                    key={bucket.countryName}
+                    value={bucket.countryName}
+                    className="bg-[#101014] text-[#F4F4F5]"
+                  >
+                    {bucket.countryName} ({bucket.count})
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <select
+                id="directory-country-select"
+                data-testid="directory-country-select"
+                value={selectedCountry}
+                onChange={(e) => onSelectCountry(e.target.value)}
+                className="h-full w-full min-w-0 cursor-pointer bg-transparent text-xs font-medium text-[#F4F4F5] focus:outline-none"
+              >
+                <option value="ALL" className="bg-[#101014] text-[#F4F4F5]">
+                  All Countries ({countryBuckets.length})
+                </option>
+                {countryBuckets.map((bucket) => (
+                  <option
+                    key={bucket.country}
+                    value={bucket.country}
+                    className="bg-[#101014] text-[#F4F4F5]"
+                  >
+                    {bucket.country} ({bucket.count})
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+
+          {/* Sort Dropdown */}
+          <div className="flex h-10 items-center rounded-md border border-[#292930] bg-[#17171E] px-3 transition-colors focus-within:border-[#D51D45]">
             <ArrowUpDown
-              className="h-3.5 w-3.5 shrink-0 text-[#71717A]"
+              className="pointer-events-none mr-2 h-3.5 w-3.5 shrink-0 text-[#71717A]"
               aria-hidden="true"
             />
             <label htmlFor="channel-sort-select" className="sr-only">
@@ -214,193 +421,70 @@ export function ChannelDirectory({
               data-testid="channel-sort-select"
               value={sortBy}
               onChange={(e) => onSortChange(e.target.value as ChannelSortOrder)}
-              className="bg-[#17171E] text-xs font-medium text-[#F4F4F5] focus:outline-none"
+              className="h-full w-full min-w-0 cursor-pointer bg-transparent text-xs font-medium text-[#F4F4F5] focus:outline-none"
             >
-              <option value="number">Sort: Channel #</option>
-              <option value="name-asc">Sort: Name (A–Z)</option>
-              <option value="name-desc">Sort: Name (Z–A)</option>
-              <option value="language">Sort: Language</option>
+              <option value="number" className="bg-[#101014] text-[#F4F4F5]">
+                Sort: Channel #
+              </option>
+              <option value="name-asc" className="bg-[#101014] text-[#F4F4F5]">
+                Sort: Name (A–Z)
+              </option>
+              <option value="name-desc" className="bg-[#101014] text-[#F4F4F5]">
+                Sort: Name (Z–A)
+              </option>
+              <option value="language" className="bg-[#101014] text-[#F4F4F5]">
+                Sort: Language
+              </option>
             </select>
           </div>
-
-          {/* Minimalist Dark Search Input */}
-          <div className="relative flex w-full items-center rounded-md border border-[#292930] bg-[#17171E] px-3 py-1.5 transition-colors duration-200 focus-within:border-[#D51D45]/75 sm:w-72">
-            <Search
-              className="pointer-events-none h-3.5 w-3.5 shrink-0 text-[#71717A]"
-              aria-hidden="true"
-            />
-            <label htmlFor="channel-search" className="sr-only">
-              Search channels
-            </label>
-            <input
-              id="channel-search"
-              type="search"
-              value={searchQuery}
-              onChange={(e) => onSearchChange(e.target.value)}
-              placeholder={
-                vpnMode
-                  ? 'Search channel, language, or #801'
-                  : 'Search name, language, or #101'
-              }
-              className="w-full border-0 bg-transparent px-2 py-0.5 text-sm text-[#F4F4F5] placeholder:text-[#71717A] focus:outline-none"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => onSearchChange('')}
-                aria-label="Clear channel search"
-                className="flex h-6 w-6 items-center justify-center rounded text-[#A1A1AA] transition-colors hover:bg-[#1B1B23] hover:text-[#F4F4F5]"
-              >
-                <X className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            )}
-          </div>
         </div>
+
+        {/* Active Filter Summary & Quick Reset */}
+        {hasActiveFilters && view === 'discover' && (
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-[#292930]/70 pt-2.5 text-xs text-[#A1A1AA]">
+            <span>
+              Viewing{' '}
+              <span className="font-medium text-[#F4F4F5]">
+                {vpnMode ? `Geo-Restricted · ${activeFeedLabel}` : selectedCategory}
+              </span>
+              {selectedLanguage !== 'ALL' && (
+                <>
+                  {' '}
+                  · <span className="text-[#F4F4F5]">{selectedLanguage}</span>
+                </>
+              )}
+              {!vpnMode && selectedCountry !== 'ALL' && (
+                <>
+                  {' '}
+                  · <span className="text-[#F4F4F5]">{selectedCountry}</span>
+                </>
+              )}
+              {vpnMode && selectedVpnCountry !== 'ALL' && (
+                <>
+                  {' '}
+                  · <span className="text-[#F4F4F5]">{selectedVpnCountry}</span>
+                </>
+              )}
+            </span>
+            <button
+              type="button"
+              data-testid="directory-reset-filters"
+              onClick={() => {
+                onSelectCategory('All Channels');
+                onSelectLanguage('ALL');
+                onSelectCountry('ALL');
+                onSelectVpnCountry('ALL');
+                onSearchChange('');
+              }}
+              className="font-medium text-[#D51D45] transition-colors hover:text-[#F02D58]"
+            >
+              Reset filters
+            </button>
+          </div>
+        )}
       </div>
 
-      {/* Cinematic Hairline Category Tab Bar + Dedicated Geo-Restricted Toggle */}
-      {view === 'discover' && (
-        <div className="border-b border-[#292930]">
-          <div
-            role="tablist"
-            aria-label="Channel categories"
-            className="no-scrollbar -mb-px flex items-center justify-between gap-5 overflow-x-auto"
-          >
-            <div className="flex shrink-0 items-center gap-5 sm:gap-7">
-              {DIRECTORY_CATEGORIES.map((category) => {
-                const isSelected = !vpnMode && selectedCategory === category;
-                const count = categoryCounts[category];
-                return (
-                  <button
-                    key={category}
-                    type="button"
-                    role="tab"
-                    aria-selected={isSelected}
-                    onClick={() => onSelectCategory(category)}
-                    className={`group relative flex shrink-0 items-baseline gap-1.5 whitespace-nowrap pb-3.5 text-sm font-medium transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#D51D45] ${
-                      isSelected
-                        ? 'text-[#F4F4F5]'
-                        : 'text-[#A1A1AA] hover:text-[#F4F4F5]'
-                    }`}
-                  >
-                    <span>{category}</span>
-                    {typeof count === 'number' && (
-                      <span className="font-mono text-[11px] tabular-nums text-[#71717A]">
-                        {count}
-                      </span>
-                    )}
-                    <span
-                      className={`absolute bottom-0 left-0 right-0 h-[2px] origin-left bg-[#D51D45] transition-transform duration-300 ease-out ${
-                        isSelected
-                          ? 'scale-x-100'
-                          : 'scale-x-0 group-hover:scale-x-50'
-                      }`}
-                    />
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="flex shrink-0 items-center gap-4">
-              {/* Hairline divider separating globally playable tabs from Geo-Restricted */}
-              <span
-                aria-hidden="true"
-                className="mb-3.5 h-3.5 w-px shrink-0 bg-[#292930]"
-              />
-
-              <button
-                type="button"
-                role="tab"
-                data-testid="vpn-tab-button"
-                aria-selected={vpnMode}
-                onClick={onEnterVpnMode}
-                className={`group relative flex shrink-0 items-center gap-1.5 whitespace-nowrap pb-3.5 text-sm font-medium transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#D51D45] ${
-                  vpnMode
-                    ? 'text-[#F4F4F5]'
-                    : 'text-[#A1A1AA] hover:text-[#F4F4F5]'
-                }`}
-              >
-                <Globe
-                  className={`h-3.5 w-3.5 shrink-0 ${vpnMode ? 'text-[#D51D45]' : 'text-[#71717A] group-hover:text-[#A1A1AA]'}`}
-                  aria-hidden="true"
-                />
-                <span>Geo-Restricted</span>
-                {vpnTabCount !== null && (
-                  <span
-                    data-testid="vpn-tab-count"
-                    className="font-mono text-[11px] tabular-nums text-[#71717A]"
-                  >
-                    {vpnTabCount}
-                  </span>
-                )}
-                <span
-                  className={`absolute bottom-0 left-0 right-0 h-[2px] origin-left bg-[#D51D45] transition-transform duration-300 ease-out ${
-                    vpnMode ? 'scale-x-100' : 'scale-x-0 group-hover:scale-x-50'
-                  }`}
-                />
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Language Filter Bar (English, German, French, Arabic, Spanish, etc.) */}
-      {!isLoadingCategory && !categoryError && languageBuckets.length > 0 && (
-        <div
-          role="region"
-          aria-label="Filter channels by broadcast language"
-          data-testid="language-filter-bar"
-          className="no-scrollbar flex items-center gap-2 overflow-x-auto border-b border-[#292930]/80 py-3"
-        >
-          <span className="mr-1 inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-[#71717A]">
-            <Languages className="h-3.5 w-3.5 text-[#D51D45]" aria-hidden="true" />
-            <span>Language</span>
-          </span>
-
-          <button
-            type="button"
-            data-testid="language-filter-ALL"
-            aria-pressed={selectedLanguage === 'ALL'}
-            onClick={() => onSelectLanguage('ALL')}
-            className={`shrink-0 whitespace-nowrap rounded-md border px-2.5 py-1 text-xs font-medium transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D51D45] ${
-              selectedLanguage === 'ALL'
-                ? 'border-[#D51D45] bg-[#D51D45] text-white'
-                : 'border-[#292930] bg-[#17171E] text-[#A1A1AA] hover:border-[#3F3F4A] hover:text-[#F4F4F5]'
-            }`}
-          >
-            All Languages
-          </button>
-
-          {languageBuckets.map((bucket) => {
-            const isSelected = selectedLanguage === bucket.language;
-            return (
-              <button
-                key={bucket.language}
-                type="button"
-                data-testid={`language-filter-${bucket.language}`}
-                aria-pressed={isSelected}
-                onClick={() => onSelectLanguage(bucket.language)}
-                className={`inline-flex shrink-0 items-baseline gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-1 text-xs font-medium transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D51D45] ${
-                  isSelected
-                    ? 'border-[#D51D45] bg-[#D51D45] text-white'
-                    : 'border-[#292930] bg-[#17171E] text-[#A1A1AA] hover:border-[#3F3F4A] hover:text-[#F4F4F5]'
-                }`}
-              >
-                <span>{bucket.language}</span>
-                <span
-                  className={`font-mono text-[10px] tabular-nums ${
-                    isSelected ? 'text-white/80' : 'text-[#71717A]'
-                  }`}
-                >
-                  {bucket.count}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      )}
-
-      {/* Geo-Restricted Warning Notice, Honest Cloudflare Browser-IP Diagnostic & Origin Country Filter Bar */}
+      {/* Geo-Restricted Warning Notice, Honest Cloudflare Browser-IP Diagnostic & Feed Selector */}
       {view === 'discover' && vpnMode && (
         <div data-testid="vpn-section-header" className="border-b border-[#292930]">
           {/* Honest Geo-Restriction Notice + Separate Browser-IP & Player Mode Diagnostics */}
@@ -475,89 +559,29 @@ export function ChannelDirectory({
             </div>
           </div>
 
-          {/* Category Scope Row inside Geo-Restricted Catalogue */}
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-b border-[#292930]/80 px-1 py-2.5 text-xs">
-            <div className="no-scrollbar flex items-center gap-4 overflow-x-auto">
-              <span className="font-mono shrink-0 text-[10px] uppercase tracking-widest text-[#71717A]">
-                Feed
-              </span>
-              {VPN_FEED_KEYS.map((key) => {
-                const isSelected = vpnCategory === key;
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => onSelectVpnCategory(key)}
-                    className={`shrink-0 whitespace-nowrap py-0.5 text-xs font-medium transition-colors duration-200 ${
-                      isSelected
-                        ? 'text-[#D51D45]'
-                        : 'text-[#A1A1AA] hover:text-[#F4F4F5]'
-                    }`}
-                  >
-                    {IPTV_CATEGORY_FEEDS[key].label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Scrollable Hairline Origin Country Filter Bar */}
-          {!isLoadingCategory && !categoryError && vpnTotalInCategory > 0 && (
-            <div
-              role="region"
-              aria-label="Filter geo-restricted channels by origin country metadata"
-              data-testid="vpn-country-filter-bar"
-              className="no-scrollbar flex items-center gap-5 overflow-x-auto px-1 pt-3"
-            >
-              <button
-                type="button"
-                data-testid="vpn-country-all"
-                onClick={() => onSelectVpnCountry('ALL')}
-                className={`relative flex shrink-0 items-baseline gap-1.5 whitespace-nowrap pb-2.5 text-xs font-medium transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#D51D45] ${
-                  selectedVpnCountry === 'ALL'
-                    ? 'text-[#F4F4F5]'
-                    : 'text-[#A1A1AA] hover:text-[#F4F4F5]'
-                }`}
-              >
-                <span>All Origin Countries</span>
-                <span className="font-mono text-[10px] tabular-nums text-[#71717A]">
-                  {vpnTotalInCategory}
-                </span>
-                <span
-                  className={`absolute bottom-0 left-0 right-0 h-[2px] bg-[#D51D45] transition-transform duration-200 ${
-                    selectedVpnCountry === 'ALL' ? 'scale-x-100' : 'scale-x-0'
+          {/* Wrapped Category Feed Selector inside Geo-Restricted Catalogue */}
+          <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 px-1 py-2.5 text-xs">
+            <span className="font-mono shrink-0 text-[10px] uppercase tracking-widest text-[#71717A]">
+              Feed
+            </span>
+            {ALL_DYNAMIC_FEED_KEYS.map((key) => {
+              const isSelected = vpnCategory === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => onSelectVpnCategory(key)}
+                  className={`shrink-0 whitespace-nowrap py-0.5 text-xs font-medium transition-colors duration-200 ${
+                    isSelected
+                      ? 'text-[#D51D45]'
+                      : 'text-[#A1A1AA] hover:text-[#F4F4F5]'
                   }`}
-                />
-              </button>
-
-              {vpnCountryBuckets.map((bucket) => {
-                const isSelected = selectedVpnCountry === bucket.countryName;
-                return (
-                  <button
-                    key={bucket.countryName}
-                    type="button"
-                    data-testid={`vpn-country-${bucket.countryCode || bucket.countryName}`}
-                    onClick={() => onSelectVpnCountry(bucket.countryName)}
-                    className={`relative flex shrink-0 items-baseline gap-1.5 whitespace-nowrap pb-2.5 text-xs font-medium transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#D51D45] ${
-                      isSelected
-                        ? 'text-[#F4F4F5]'
-                        : 'text-[#A1A1AA] hover:text-[#F4F4F5]'
-                    }`}
-                  >
-                    <span>{bucket.countryName}</span>
-                    <span className="font-mono text-[10px] tabular-nums text-[#71717A]">
-                      {bucket.count}
-                    </span>
-                    <span
-                      className={`absolute bottom-0 left-0 right-0 h-[2px] bg-[#D51D45] transition-transform duration-200 ${
-                        isSelected ? 'scale-x-100' : 'scale-x-0'
-                      }`}
-                    />
-                  </button>
-                );
-              })}
-            </div>
-          )}
+                >
+                  {IPTV_CATEGORY_FEEDS[key].label}
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
 

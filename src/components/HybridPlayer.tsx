@@ -23,16 +23,13 @@ import {
   Subtitles,
   Volume2,
   VolumeX,
+  WifiOff,
   X,
 } from 'lucide-react';
 import type {
   Channel,
-  FailureCategory,
-  FailureResource,
-  FailureStage,
   PlayerSourceMode,
   ProxyRelayKind,
-  StreamFailureDiagnostic,
 } from '../types/channel';
 import {
   buildStreamFailureDiagnostic,
@@ -45,12 +42,15 @@ import {
   POST_START_STALL_TIMEOUT_MS,
   cancelPlaybackAttempt,
   createPlaybackAttemptState,
+  getReconnectDelayMs,
   onHlsError,
   onInitialLoadTimeout,
   onManifestParsed,
   onNativeVideoError,
   onPostStartStallTimeout,
   onVideoPlayable,
+  resetPostStartRecoveries,
+  shouldAutoFallbackToYouTube,
   type PlaybackDecision,
 } from '../lib/playbackLifecycle';
 import {
@@ -66,31 +66,6 @@ import {
   searchGlobalChannels,
 } from '../lib/channelGuide';
 import { useLiveTranslate } from '../hooks/useLiveTranslate';
-
-const FAILURE_CATEGORY_HEADINGS: Record<FailureCategory, string> = {
-  cors: 'Stream blocked by broadcaster CORS policy',
-  'mixed-content': 'Mixed-content HTTP stream restriction',
-  'access-restricted': 'Broadcaster access or geographic restriction',
-  'expired-or-offline': 'Stream offline or upstream server unavailable',
-  'network-timeout': 'Stream connection timed out',
-  'network-error': 'Network interruption while loading stream',
-  'media-decode': 'Media decoding or codec error',
-  unsupported: 'HLS playback not supported in this browser',
-  unknown: 'Stream unavailable',
-};
-
-const FAILURE_STAGE_LABELS: Record<FailureStage, string> = {
-  'initial-load': 'Initial load',
-  'manifest-parsed-awaiting-media': 'Manifest parsed (awaiting media)',
-  'post-start-playback': 'During playback',
-};
-
-const FAILURE_RESOURCE_LABELS: Record<FailureResource, string> = {
-  manifest: 'Manifest (.m3u8)',
-  segment: 'Media segment',
-  media: 'Video/Audio decoder',
-  unknown: 'Stream resource',
-};
 
 interface QualityLevel {
   index: number;
@@ -169,9 +144,10 @@ export function HybridPlayer({
     hasHls ? 'loading' : 'fallback',
   );
   const [diagnosticMsg, setDiagnosticMsg] = useState<string | null>(null);
-  const [failureDiagnostic, setFailureDiagnostic] =
-    useState<StreamFailureDiagnostic | null>(null);
+  const [signalLost, setSignalLost] = useState(false);
+  const [isReconnectingNow, setIsReconnectingNow] = useState(false);
   const [isBuffering, setIsBuffering] = useState(false);
+  const [showBufferBadge, setShowBufferBadge] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [volume, setVolume] = useState(0.85);
   const [levels, setLevels] = useState<QualityLevel[]>([]);
@@ -204,7 +180,19 @@ export function HybridPlayer({
   const hlsRef = useRef<Hls | null>(null);
   const loadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const stallTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const bufferBadgeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hadPlayedRef = useRef(false);
+  const signalLostRef = useRef(false);
+  const reconnectAttemptRef = useRef(0);
   const attemptIdRef = useRef(0);
+
+  const clearReconnectTimer = useCallback(() => {
+    if (reconnectTimerRef.current) {
+      clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+  }, []);
 
   const clearTimers = useCallback(() => {
     if (loadTimerRef.current) {
@@ -214,6 +202,10 @@ export function HybridPlayer({
     if (stallTimerRef.current) {
       clearTimeout(stallTimerRef.current);
       stallTimerRef.current = null;
+    }
+    if (bufferBadgeTimerRef.current) {
+      clearTimeout(bufferBadgeTimerRef.current);
+      bufferBadgeTimerRef.current = null;
     }
   }, []);
 
@@ -234,7 +226,13 @@ export function HybridPlayer({
   // Reset cleanly whenever channel switches
   useEffect(() => {
     attemptIdRef.current += 1;
+    clearReconnectTimer();
     teardownHls();
+    hadPlayedRef.current = false;
+    signalLostRef.current = false;
+    reconnectAttemptRef.current = 0;
+    setSignalLost(false);
+    setIsReconnectingNow(false);
     setLevels([]);
     setCurrentLevel(-1);
     setQualityMenuOpen(false);
@@ -242,8 +240,8 @@ export function HybridPlayer({
     setActiveSubtitleTrack(-1);
     setCcMenuOpen(false);
     setDiagnosticMsg(null);
-    setFailureDiagnostic(null);
     setIsBuffering(false);
+    setShowBufferBadge(false);
     setIsBehindLive(false);
     setBehindLiveSeconds(0);
     pausedAtRef.current = null;
@@ -260,7 +258,7 @@ export function HybridPlayer({
       ) {
         setSourceMode('proxied');
         setPhase('loading');
-        setDiagnosticMsg('Routing stream through CORS relay...');
+        setDiagnosticMsg(null);
       } else {
         setSourceMode('direct');
         setPhase('loading');
@@ -271,7 +269,9 @@ export function HybridPlayer({
     } else {
       setSourceMode('direct');
       setPhase('error');
-      setDiagnosticMsg('No playable stream source is configured for this channel.');
+      signalLostRef.current = true;
+      setSignalLost(true);
+      setDiagnosticMsg(null);
     }
   }, [
     channel.id,
@@ -280,6 +280,7 @@ export function HybridPlayer({
     channel.streamUserAgent,
     channel.fallback,
     proxyBaseUrl,
+    clearReconnectTimer,
     teardownHls,
   ]);
 
@@ -310,14 +311,16 @@ export function HybridPlayer({
 
   const handleAutoSwitchToProxyForAudio = useCallback(() => {
     if (!proxyBaseUrl || !channel.streamUrl) return;
+    clearReconnectTimer();
+    signalLostRef.current = false;
+    setSignalLost(false);
     setSourceMode('proxied');
     setPhase('loading');
-    setFailureDiagnostic(null);
     setDiagnosticMsg(
       'Switched to CORS relay to unlock browser audio capture for live captions.',
     );
     setRetryToken((n) => n + 1);
-  }, [proxyBaseUrl, channel.streamUrl]);
+  }, [proxyBaseUrl, channel.streamUrl, clearReconnectTimer]);
 
   const liveTranslate = useLiveTranslate({
     videoRef,
@@ -328,11 +331,11 @@ export function HybridPlayer({
     onSwitchToProxy: handleAutoSwitchToProxyForAudio,
   });
 
-  // 3-Stage HLS Lifecycle powered by playbackLifecycle.ts:
-  // - MANIFEST_PARSED only populates quality levels (never prematurely settles or clears load watchdog)
-  // - Only genuine video `canplay` / `playing` marks playback as started
-  // - Direct CORS/mixed-content/network/403 errors escalate cleanly once to active CORS relay
-  // - Post-start stalls run bounded startLoad() recovery; fatal media errors run bounded recoverMediaError()
+  // Live TV HLS Engine powered by playbackLifecycle.ts:
+  // - Satellite/IPTV-tuned buffer & retry policies (lowLatencyMode: false, generous sliding-window cushion)
+  // - Genuine `canplay`/`playing` settles playback; false Chromium `stalled` events when readyState >= 3 are ignored
+  // - Transient mid-stream network/segment/media blips recover silently at the live edge without killing playback
+  // - Persistent signal loss enters a calm TV "No Signal" state with automatic background reconnection
   useEffect(() => {
     if (!isHlsStage || !channel.streamUrl) {
       teardownHls();
@@ -365,24 +368,55 @@ export function HybridPlayer({
           )
         : channel.streamUrl;
 
-    setPhase('loading');
+    if (!signalLostRef.current) {
+      setPhase('loading');
+    } else {
+      setIsReconnectingNow(true);
+    }
     setIsBuffering(false);
-    setFailureDiagnostic(null);
+    setShowBufferBadge(false);
     setLevels([]);
     setCurrentLevel(-1);
-    if (sourceMode === 'proxied') {
-      setDiagnosticMsg(
-        relayKind === 'cloudflare-worker'
-          ? 'Connecting via Cloudflare CORS relay...'
-          : 'Connecting via built-in CORS relay...',
-      );
-    }
+
+    let smoothPlaybackSince: number | null = null;
+    let lastObservedTime = 0;
 
     const clearStallTimer = () => {
       if (stallTimerRef.current) {
         clearTimeout(stallTimerRef.current);
         stallTimerRef.current = null;
       }
+      if (bufferBadgeTimerRef.current) {
+        clearTimeout(bufferBadgeTimerRef.current);
+        bufferBadgeTimerRef.current = null;
+      }
+    };
+
+    const scheduleBackgroundReconnect = () => {
+      if (!channel.streamUrl) return;
+      clearReconnectTimer();
+      setIsReconnectingNow(false);
+      const attemptIdx = reconnectAttemptRef.current;
+      reconnectAttemptRef.current = attemptIdx + 1;
+      const delayMs = getReconnectDelayMs(attemptIdx);
+      reconnectTimerRef.current = setTimeout(() => {
+        reconnectTimerRef.current = null;
+        setIsReconnectingNow(true);
+        // Alternate cleanly between proxy and direct if proxy is available and channel isn't proxy-only
+        if (
+          canUseProxy &&
+          !shouldPreferProxyFirst(
+            channel.streamUrl!,
+            undefined,
+            Boolean(channel.streamReferer || channel.streamUserAgent),
+          ) &&
+          attemptIdx % 2 === 1
+        ) {
+          setSourceMode((mode) => (mode === 'direct' ? 'proxied' : 'direct'));
+        } else {
+          setRetryToken((n) => n + 1);
+        }
+      }, delayMs);
     };
 
     const applyDecision = (decision: PlaybackDecision) => {
@@ -395,55 +429,80 @@ export function HybridPlayer({
 
         case 'playback-started':
           clearTimers();
+          clearReconnectTimer();
+          hadPlayedRef.current = true;
+          signalLostRef.current = false;
+          reconnectAttemptRef.current = 0;
+          setSignalLost(false);
+          setIsReconnectingNow(false);
           setIsBuffering(false);
-          setFailureDiagnostic(null);
-          setDiagnosticMsg(
-            sourceMode === 'proxied'
-              ? relayKind === 'cloudflare-worker'
-                ? 'Live stream active via Cloudflare CORS relay.'
-                : 'Live stream active via built-in CORS relay.'
-              : null,
-          );
+          setShowBufferBadge(false);
+          setDiagnosticMsg(null);
           return;
 
         case 'recover-network':
-        case 'recover-stall':
+        case 'recover-stall': {
           setIsBuffering(true);
-          setDiagnosticMsg(decision.message);
-          hlsRef.current?.startLoad();
+          if (!bufferBadgeTimerRef.current) {
+            bufferBadgeTimerRef.current = setTimeout(() => {
+              bufferBadgeTimerRef.current = null;
+              setShowBufferBadge(true);
+            }, 900);
+          }
+          const hls = hlsRef.current;
+          if (hls) {
+            if (decision.stepDownQuality && hls.levels.length > 1) {
+              hls.nextLevel = 0;
+            }
+            hls.startLoad(decision.jumpToLiveEdge ? -1 : undefined);
+          }
           return;
+        }
 
-        case 'recover-media':
+        case 'recover-media': {
           setIsBuffering(true);
-          setDiagnosticMsg(decision.message);
-          hlsRef.current?.recoverMediaError();
+          const hls = hlsRef.current;
+          if (hls) {
+            if (decision.swapAudioCodec) {
+              hls.swapAudioCodec();
+            }
+            hls.recoverMediaError();
+          }
           return;
+        }
 
         case 'escalate-to-proxy':
           setIsBuffering(false);
+          setShowBufferBadge(false);
           teardownHls();
           setSourceMode('proxied');
-          setPhase('loading');
-          setFailureDiagnostic(null);
-          setDiagnosticMsg(decision.transitionReason);
+          if (!signalLostRef.current) {
+            setPhase('loading');
+          }
           return;
 
         case 'fail':
           setIsBuffering(false);
+          setShowBufferBadge(false);
           teardownHls();
-          if (channel.fallback) {
+          if (
+            shouldAutoFallbackToYouTube(
+              hadPlayedRef.current,
+              Boolean(channel.fallback),
+            )
+          ) {
+            clearReconnectTimer();
+            signalLostRef.current = false;
+            setSignalLost(false);
             setSourceMode('fallback');
             setPhase('fallback');
-            setFailureDiagnostic(decision.diagnostic);
-            const targetLabel =
-              channel.fallback.type === 'youtube-channel-link'
-                ? 'official channel link'
-                : 'YouTube fallback';
-            setDiagnosticMsg(`${decision.diagnostic.summary} Switched to ${targetLabel}.`);
+            setDiagnosticMsg(null);
           } else {
+            signalLostRef.current = true;
+            setSignalLost(true);
             setPhase('error');
-            setFailureDiagnostic(decision.diagnostic);
-            setDiagnosticMsg(decision.diagnostic.summary);
+            setDiagnosticMsg(null);
+            scheduleBackgroundReconnect();
           }
           return;
       }
@@ -501,9 +560,22 @@ export function HybridPlayer({
       ) {
         return;
       }
-      if (stallTimerRef.current) {
-        clearStallTimer();
+      const now = Date.now();
+      const current = video.currentTime;
+      if (current > lastObservedTime + 0.05) {
+        lastObservedTime = current;
+        if (stallTimerRef.current || bufferBadgeTimerRef.current) {
+          clearStallTimer();
+        }
         setIsBuffering(false);
+        setShowBufferBadge(false);
+
+        if (smoothPlaybackSince === null) {
+          smoothPlaybackSince = now;
+        } else if (now - smoothPlaybackSince >= 6_000) {
+          resetPostStartRecoveries(attemptState);
+          smoothPlaybackSince = now;
+        }
       }
     };
 
@@ -514,6 +586,8 @@ export function HybridPlayer({
         attemptState.started
       ) {
         clearStallTimer();
+        setIsBuffering(false);
+        setShowBufferBadge(false);
         if (pausedAtRef.current === null) {
           pausedAtRef.current = Date.now();
         }
@@ -521,7 +595,7 @@ export function HybridPlayer({
       }
     };
 
-    const handleWaitingOrStalled = () => {
+    const handleWaitingOrStalled = (event: Event) => {
       if (
         activeAttemptId !== attemptIdRef.current ||
         attemptState.cancelled ||
@@ -529,10 +603,29 @@ export function HybridPlayer({
       ) {
         return;
       }
+      // Chromium fires `stalled` routinely during healthy HLS playback when the buffer is full
+      // and hls.js pauses fetching. Ignore unless playback is actually starved of frames.
+      if (video.paused || (event.type === 'stalled' && video.readyState >= 3)) {
+        return;
+      }
+      smoothPlaybackSince = null;
       setIsBuffering(true);
+      if (attemptState.started && !bufferBadgeTimerRef.current) {
+        bufferBadgeTimerRef.current = setTimeout(() => {
+          bufferBadgeTimerRef.current = null;
+          if (!video.paused && video.readyState < 3) {
+            setShowBufferBadge(true);
+          }
+        }, 1_200);
+      }
       if (attemptState.started && !stallTimerRef.current) {
         stallTimerRef.current = setTimeout(() => {
           stallTimerRef.current = null;
+          if (video.paused || video.readyState >= 3) {
+            setIsBuffering(false);
+            setShowBufferBadge(false);
+            return;
+          }
           applyDecision(
             onPostStartStallTimeout(
               attemptState,
@@ -572,13 +665,65 @@ export function HybridPlayer({
     if (Hls.isSupported()) {
       const hls = new Hls({
         enableWorker: true,
-        lowLatencyMode: true,
-        manifestLoadingTimeOut: 10_000,
-        manifestLoadingMaxRetry: 0,
-        levelLoadingTimeOut: 10_000,
-        levelLoadingMaxRetry: 0,
-        fragLoadingTimeOut: 12_000,
-        fragLoadingMaxRetry: 1,
+        lowLatencyMode: false,
+        liveSyncDurationCount: 3,
+        liveMaxLatencyDurationCount: 10,
+        maxBufferLength: 30,
+        maxMaxBufferLength: 60,
+        backBufferLength: 30,
+        capLevelToPlayerSize: true,
+        startLevel: -1,
+        nudgeOffset: 0.2,
+        nudgeMaxRetry: 8,
+        maxFragLookUpTolerance: 0.25,
+        manifestLoadPolicy: {
+          default: {
+            maxTimeToFirstByteMs: 15_000,
+            maxLoadTimeMs: 20_000,
+            timeoutRetry: {
+              maxNumRetry: 2,
+              retryDelayMs: 1_000,
+              maxRetryDelayMs: 4_000,
+            },
+            errorRetry: {
+              maxNumRetry: 3,
+              retryDelayMs: 1_000,
+              maxRetryDelayMs: 6_000,
+            },
+          },
+        },
+        playlistLoadPolicy: {
+          default: {
+            maxTimeToFirstByteMs: 15_000,
+            maxLoadTimeMs: 20_000,
+            timeoutRetry: {
+              maxNumRetry: 4,
+              retryDelayMs: 1_000,
+              maxRetryDelayMs: 6_000,
+            },
+            errorRetry: {
+              maxNumRetry: 5,
+              retryDelayMs: 1_000,
+              maxRetryDelayMs: 8_000,
+            },
+          },
+        },
+        fragLoadPolicy: {
+          default: {
+            maxTimeToFirstByteMs: 18_000,
+            maxLoadTimeMs: 25_000,
+            timeoutRetry: {
+              maxNumRetry: 4,
+              retryDelayMs: 1_000,
+              maxRetryDelayMs: 6_000,
+            },
+            errorRetry: {
+              maxNumRetry: 5,
+              retryDelayMs: 1_000,
+              maxRetryDelayMs: 8_000,
+            },
+          },
+        },
       });
       hlsRef.current = hls;
 
@@ -694,11 +839,29 @@ export function HybridPlayer({
     isHlsStage,
     sourceMode,
     proxyBaseUrl,
-    relayKind,
+    canUseProxy,
     retryToken,
     clearTimers,
+    clearReconnectTimer,
     teardownHls,
   ]);
+
+  // Trigger an instant reconnect whenever network connectivity returns or tab becomes active during No Signal
+  useEffect(() => {
+    if (!signalLost || !channel.streamUrl) return;
+    const reconnectImmediately = () => {
+      if (document.visibilityState === 'hidden') return;
+      clearReconnectTimer();
+      setIsReconnectingNow(true);
+      setRetryToken((n) => n + 1);
+    };
+    window.addEventListener('online', reconnectImmediately);
+    document.addEventListener('visibilitychange', reconnectImmediately);
+    return () => {
+      window.removeEventListener('online', reconnectImmediately);
+      document.removeEventListener('visibilitychange', reconnectImmediately);
+    };
+  }, [signalLost, channel.streamUrl, clearReconnectTimer]);
 
   // Sync volume/mute without restarting HLS
   useEffect(() => {
@@ -958,20 +1121,21 @@ export function HybridPlayer({
 
   const handleManualSourceSwitch = (nextMode: PlayerSourceMode) => {
     if (nextMode === sourceMode) return;
+    clearReconnectTimer();
     teardownHls();
+    signalLostRef.current = false;
+    reconnectAttemptRef.current = 0;
+    setSignalLost(false);
+    setIsReconnectingNow(false);
     setQualityMenuOpen(false);
     if (nextMode === 'fallback') {
       setSourceMode('fallback');
       setPhase('fallback');
-      setDiagnosticMsg(
-        channel.fallback?.type === 'youtube-channel-link'
-          ? 'Switched to official channel link.'
-          : 'Switched manually to YouTube fallback.',
-      );
+      setDiagnosticMsg(null);
     } else if (nextMode === 'proxied') {
       setSourceMode('proxied');
       setPhase('loading');
-      setDiagnosticMsg('Retrying live stream via CORS relay...');
+      setDiagnosticMsg(null);
       setRetryToken((n) => n + 1);
     } else {
       setSourceMode('direct');
@@ -1013,10 +1177,27 @@ export function HybridPlayer({
 
   const handleRetryStream = () => {
     if (!channel.streamUrl) return;
+    clearReconnectTimer();
     setDiagnosticMsg(null);
-    setSourceMode('direct');
-    setPhase('loading');
-    setRetryToken((n) => n + 1);
+    reconnectAttemptRef.current = 0;
+    setIsReconnectingNow(true);
+    const preferredMode: PlayerSourceMode =
+      proxyBaseUrl &&
+      shouldPreferProxyFirst(
+        channel.streamUrl,
+        undefined,
+        Boolean(channel.streamReferer || channel.streamUserAgent),
+      )
+        ? 'proxied'
+        : 'direct';
+    if (!signalLostRef.current) {
+      setPhase('loading');
+    }
+    if (sourceMode !== preferredMode) {
+      setSourceMode(preferredMode);
+    } else {
+      setRetryToken((n) => n + 1);
+    }
   };
 
   const activeQualityLabel =
@@ -1168,120 +1349,113 @@ export function HybridPlayer({
                   </div>
                 )}
 
-              {/* Loading / Buffering overlay */}
-              {(phase === 'loading' || isBuffering) && phase !== 'error' && (
-                <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center bg-[#0B0B0F]/80 px-6 text-center text-[#F4F4F5] backdrop-blur-xs transition-opacity duration-300">
+              {/* Initial Channel Tune-In Loading Overlay (only before playback starts and not in No Signal mode) */}
+              {phase === 'loading' && !signalLost && !hadPlayedRef.current && (
+                <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center bg-[#0B0B0F]/82 px-6 text-center text-[#F4F4F5] backdrop-blur-xs transition-opacity duration-300">
                   <div className="h-8 w-8 animate-spin rounded-full border-2 border-[#292930] border-t-[#D51D45]" />
                   <p className="font-display mt-4 text-sm font-semibold tracking-wide text-[#F4F4F5]">
-                    {sourceMode === 'proxied'
-                      ? `Connecting to ${channel.name} via CORS relay`
-                      : phase === 'loading'
-                        ? `Connecting to ${channel.name}`
-                        : 'Buffering live stream'}
+                    Tuning to {channel.name}
                   </p>
-                  <p className="mt-1 text-xs text-[#A1A1AA]">
-                    {sourceMode === 'proxied'
-                      ? relayKind === 'cloudflare-worker'
-                        ? 'Stage 2 · Cloudflare Worker CORS relay'
-                        : 'Stage 2 · Built-in same-origin CORS relay'
-                      : canUseProxy
-                        ? 'Stage 1 · Direct HLS (automatic CORS relay armed)'
-                        : 'Stage 1 · Direct browser HLS stream'}
+                  <p className="mt-1 font-mono text-[11px] uppercase tracking-widest text-[#71717A]">
+                    CH {activeChannelNumberLabel}
                   </p>
                 </div>
               )}
 
-              {/* Structured Stream Error State with Credential-Safe Diagnostics */}
-              {phase === 'error' && (
+              {/* Subtle unobtrusive corner indicator during brief mid-broadcast rebuffering */}
+              {showBufferBadge && isBuffering && !signalLost && phase !== 'loading' && (
                 <div
-                  data-testid="player-error-overlay"
-                  className="absolute inset-0 flex flex-col items-center justify-center overflow-y-auto bg-[#0B0B0F]/96 px-5 py-6 text-center text-[#F4F4F5]"
+                  role="status"
+                  aria-live="polite"
+                  data-testid="stream-buffering-indicator"
+                  className="pointer-events-none absolute left-4 top-4 z-20 inline-flex items-center gap-2 rounded-md border border-white/10 bg-[#0B0B0F]/85 px-3 py-1.5 text-xs font-medium text-[#F4F4F5] backdrop-blur-sm"
                 >
-                  <p className="font-display text-base font-bold text-[#F4F4F5] sm:text-lg">
-                    {failureDiagnostic
-                      ? FAILURE_CATEGORY_HEADINGS[failureDiagnostic.category]
-                      : 'Stream unavailable'}
+                  <span className="h-3 w-3 animate-spin rounded-full border-2 border-white/25 border-t-[#D51D45]" />
+                  <span>Reconnecting...</span>
+                </div>
+              )}
+
+              {/* Authentic TV "No Signal" Screen with Seamless Automatic Background Reconnect */}
+              {(signalLost || phase === 'error') && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  data-testid="no-signal-overlay"
+                  className="absolute inset-0 z-20 flex flex-col items-center justify-center overflow-hidden bg-[#09090D] bg-[radial-gradient(circle_at_50%_42%,rgba(213,29,69,0.08),transparent_58%),repeating-linear-gradient(0deg,rgba(255,255,255,0.022)_0px,rgba(255,255,255,0.022)_1px,transparent_1px,transparent_3px)] px-6 py-8 text-center text-[#F4F4F5]"
+                >
+                  <div className="relative flex h-14 w-14 items-center justify-center rounded-full border border-[#292930] bg-[#14141B]">
+                    <span
+                      aria-hidden="true"
+                      className="absolute inset-0 animate-ping rounded-full border border-[#D51D45]/30 [animation-duration:2.6s]"
+                    />
+                    <WifiOff
+                      className="h-6 w-6 text-[#D51D45]"
+                      aria-hidden="true"
+                    />
+                  </div>
+
+                  <p className="mt-4 font-mono text-[11px] font-medium uppercase tracking-[0.22em] text-[#71717A]">
+                    CH {activeChannelNumberLabel} · {channel.name}
                   </p>
-                  {diagnosticMsg && (
-                    <p className="mt-1.5 max-w-lg text-xs leading-relaxed text-[#A1A1AA]">
-                      {diagnosticMsg}
-                    </p>
-                  )}
 
-                  {failureDiagnostic && (
-                    <dl
-                      data-testid="stream-diagnostic-details"
-                      className="mt-4 grid w-full max-w-2xl grid-cols-2 gap-x-5 gap-y-2.5 rounded-lg border border-[#292930] bg-[#17171E] px-4 py-3.5 text-left font-mono text-[11px] sm:grid-cols-3"
-                    >
-                      <div className="min-w-0">
-                        <dt className="text-[10px] uppercase tracking-wider text-[#71717A]">
-                          Channel
-                        </dt>
-                        <dd
-                          title={failureDiagnostic.channelName}
-                          className="truncate text-[#F4F4F5]"
-                        >
-                          {failureDiagnostic.channelName}
-                        </dd>
-                      </div>
-                      <div className="min-w-0">
-                        <dt className="text-[10px] uppercase tracking-wider text-[#71717A]">
-                          Mode
-                        </dt>
-                        <dd className="text-[#D51D45]">
-                          {failureDiagnostic.playerMode === 'proxied'
-                            ? 'Proxied HLS'
-                            : 'Direct HLS'}
-                        </dd>
-                      </div>
-                      <div className="min-w-0">
-                        <dt className="text-[10px] uppercase tracking-wider text-[#71717A]">
-                          Stage
-                        </dt>
-                        <dd className="break-words text-[#F4F4F5]/90">
-                          {FAILURE_STAGE_LABELS[failureDiagnostic.failureStage]}
-                        </dd>
-                      </div>
-                      <div className="min-w-0">
-                        <dt className="text-[10px] uppercase tracking-wider text-[#71717A]">
-                          Resource
-                        </dt>
-                        <dd className="text-[#F4F4F5]/90">
-                          {FAILURE_RESOURCE_LABELS[failureDiagnostic.resource]}
-                        </dd>
-                      </div>
-                      <div className="col-span-2 min-w-0">
-                        <dt className="text-[10px] uppercase tracking-wider text-[#71717A]">
-                          HLS / HTTP
-                        </dt>
-                        <dd className="break-words text-[#F4F4F5]">
-                          {failureDiagnostic.hlsErrorDetail}
-                          {failureDiagnostic.httpStatus
-                            ? ` (HTTP ${failureDiagnostic.httpStatus})`
-                            : ''}
-                        </dd>
-                      </div>
-                    </dl>
-                  )}
+                  <h2 className="font-display mt-2 text-2xl font-bold tracking-tight text-[#F4F4F5] sm:text-3xl">
+                    No Signal
+                  </h2>
 
-                  <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
-                    <button
-                      type="button"
-                      onClick={handleRetryStream}
-                      className="inline-flex h-10 items-center gap-2 rounded-md border border-[#292930] bg-[#17171E] px-4 text-xs font-medium text-[#F4F4F5] transition-colors duration-200 hover:border-[#3F3F4A] hover:bg-[#1B1B23] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D51D45]"
-                    >
-                      <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Retry Stream</span>
-                    </button>
+                  <div className="mt-2.5 inline-flex items-center gap-2 text-xs text-[#A1A1AA] sm:text-sm">
+                    <span
+                      className={`h-2 w-2 rounded-full bg-[#D51D45] ${
+                        isReconnectingNow ? 'animate-ping' : 'animate-pulse'
+                      }`}
+                    />
+                    <span>
+                      {channel.streamUrl
+                        ? isReconnectingNow
+                          ? 'Searching for broadcast signal...'
+                          : 'Reconnecting automatically...'
+                        : 'Broadcast currently unavailable'}
+                    </span>
+                  </div>
+
+                  <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+                    {channel.streamUrl && (
+                      <button
+                        type="button"
+                        onClick={handleRetryStream}
+                        data-testid="reconnect-now-button"
+                        className="inline-flex h-10 items-center gap-2 rounded-md border border-[#292930] bg-[#17171E] px-4 text-xs font-medium text-[#F4F4F5] transition-colors duration-200 hover:border-[#3F3F4A] hover:bg-[#1E1E28] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D51D45]"
+                      >
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 ${isReconnectingNow ? 'animate-spin' : ''}`}
+                          aria-hidden="true"
+                        />
+                        <span>Reconnect Now</span>
+                      </button>
+                    )}
 
                     {hasNextChannel && onNextChannel && (
                       <button
                         type="button"
                         onClick={onNextChannel}
+                        data-testid="no-signal-next-channel"
                         className="inline-flex h-10 items-center gap-2 rounded-md bg-[#D51D45] px-4 text-xs font-semibold text-white transition-colors duration-200 hover:bg-[#F02D58] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D51D45]"
                       >
                         <span>Next Channel</span>
                         <SkipForward className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    )}
+
+                    {channel.fallback && (
+                      <button
+                        type="button"
+                        onClick={() => handleManualSourceSwitch('fallback')}
+                        className="inline-flex h-10 items-center gap-2 rounded-md border border-[#292930] bg-transparent px-4 text-xs font-medium text-[#A1A1AA] transition-colors duration-200 hover:border-[#3F3F4A] hover:text-[#F4F4F5] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D51D45]"
+                      >
+                        <span>
+                          {channel.fallback.type === 'youtube-channel-link'
+                            ? 'Official Channel'
+                            : 'Watch on YouTube'}
+                        </span>
                       </button>
                     )}
                   </div>
@@ -1289,7 +1463,7 @@ export function HybridPlayer({
               )}
 
               {/* Minimalist Cinematic HLS Controls Bar */}
-              {phase !== 'error' && (
+              {!signalLost && phase !== 'error' && (
                 <div
                   className={`absolute inset-x-0 bottom-0 flex flex-col justify-end bg-gradient-to-t from-black/92 via-black/50 to-transparent px-4 pb-3.5 pt-12 transition-opacity duration-200 ${
                     ccMenuOpen || qualityMenuOpen || phase === 'paused' || isBehindLive
@@ -1949,10 +2123,10 @@ export function HybridPlayer({
                     : 'text-[#A1A1AA]'
                 }`}
               >
-                {phase === 'loading'
-                  ? 'Connecting'
-                  : phase === 'error'
-                    ? 'Offline'
+                {signalLost || phase === 'error'
+                  ? 'No Signal'
+                  : phase === 'loading'
+                    ? 'Tuning'
                     : 'Live'}
               </span>
             )}

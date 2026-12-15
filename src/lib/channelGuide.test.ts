@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  CHANNEL_NUMBER_RANGES,
   assignChannelNumbers,
   buildLanguageBuckets,
   computeLiveEdgeLagSeconds,
@@ -13,6 +14,11 @@ import {
 } from './channelGuide';
 import { BUILTIN_CHANNELS } from './channels';
 import { filterChannels } from './channelFilters';
+import {
+  ALL_DYNAMIC_FEED_KEYS,
+  IPTV_CATEGORY_FEEDS,
+  curateCategoryFeedChannelsSplit,
+} from './iptvFeeds';
 import { parseM3U } from './m3uParser';
 
 test('3-digit channel numbering, formatting, and direct lookup work cleanly', () => {
@@ -23,8 +29,8 @@ test('3-digit channel numbering, formatting, and direct lookup work cleanly', ()
   const found103 = findChannelByNumber(BUILTIN_CHANNELS, '103');
   assert.equal(found103?.id, 'red-bull-tv');
 
-  const found108 = findChannelByNumber(BUILTIN_CHANNELS, 108);
-  assert.equal(found108?.id, 'dw-deutsch');
+  const found119 = findChannelByNumber(BUILTIN_CHANNELS, 119);
+  assert.equal(found119?.id, 'dw-deutsch');
 
   assert.equal(findChannelByNumber(BUILTIN_CHANNELS, '999'), null);
 
@@ -108,21 +114,21 @@ test('language filtering, bucket aggregation, sorting, and global search priorit
   assert.ok(buckets.some((b) => b.language === 'German' && b.count >= 1));
   assert.ok(buckets.some((b) => b.language === 'French' && b.count >= 1));
   assert.ok(buckets.some((b) => b.language === 'Arabic' && b.count >= 1));
+  assert.ok(buckets.some((b) => b.language === 'Spanish' && b.count >= 1));
 
   const germanOnly = filterChannels({
     channels: BUILTIN_CHANNELS,
     view: 'discover',
-    category: 'Featured',
+    category: 'All Channels',
     query: '',
     favoriteIds: new Set(),
     language: 'German',
-    preScopedCategory: true,
   });
   assert.equal(germanOnly.length, 1);
   assert.equal(germanOnly[0].id, 'dw-deutsch');
 
   const alphaAsc = sortChannels(BUILTIN_CHANNELS, 'name-asc');
-  assert.equal(alphaAsc[0].name, 'Africanews Français');
+  assert.equal(alphaAsc[0].name, '1KZN TV');
 
   const search104 = searchGlobalChannels(BUILTIN_CHANNELS, '104');
   assert.equal(search104[0]?.id, 'nasa-tv-public');
@@ -157,21 +163,21 @@ test('circular Previous and Next channel navigation wraps cleanly at boundaries'
 test('live-edge lag calculation detects paused/delayed live streams accurately', () => {
   const onLive = computeLiveEdgeLagSeconds({
     liveSyncPosition: 120,
-    seekableEnd: 122,
+    seekableEnd: 144,
     currentTime: 119.5,
     pausedSeconds: 0,
   });
   assert.equal(onLive.isBehindLive, false);
-  assert.equal(onLive.lagSeconds, 3);
+  assert.equal(onLive.lagSeconds, 1);
 
-  const behindBySeekable = computeLiveEdgeLagSeconds({
+  const behindBySyncPos = computeLiveEdgeLagSeconds({
     liveSyncPosition: 145,
-    seekableEnd: 148,
+    seekableEnd: 168,
     currentTime: 120,
     pausedSeconds: 0,
   });
-  assert.equal(behindBySeekable.isBehindLive, true);
-  assert.equal(behindBySeekable.lagSeconds, 28);
+  assert.equal(behindBySyncPos.isBehindLive, true);
+  assert.equal(behindBySyncPos.lagSeconds, 25);
 
   const behindByPauseTimer = computeLiveEdgeLagSeconds({
     liveSyncPosition: null,
@@ -225,6 +231,89 @@ test('country resolution, country buckets, and Watch Page URL routing work clean
   );
   assert.equal(
     resolveChannelFromRouteRef(BUILTIN_CHANNELS, 'dw-deutsch')?.channelNumber,
-    108,
+    119,
   );
 });
+
+test('dynamic feed 3-digit channel ranges are non-overlapping, include FIFA+ & WWE/Wildlife/Discovery, and filter out DASH .mpd', () => {
+  const ranges: Array<{ key: string; start: number; end: number }> = [
+    { key: 'featured', start: CHANNEL_NUMBER_RANGES.featured, end: CHANNEL_NUMBER_RANGES.featured + BUILTIN_CHANNELS.length - 1 },
+  ];
+  for (const key of ALL_DYNAMIC_FEED_KEYS) {
+    const start = CHANNEL_NUMBER_RANGES[key];
+    const limit = IPTV_CATEGORY_FEEDS[key].limit;
+    ranges.push({ key, start, end: start + limit - 1 });
+  }
+  ranges.sort((a, b) => a.start - b.start);
+  for (let i = 1; i < ranges.length; i++) {
+    assert.ok(
+      ranges[i].start > ranges[i - 1].end,
+      `Range overlap between ${ranges[i - 1].key} (${ranges[i - 1].start}-${ranges[i - 1].end}) and ${ranges[i].key} (${ranges[i].start}-${ranges[i].end})`,
+    );
+  }
+  assert.ok(ranges[ranges.length - 1].end < CHANNEL_NUMBER_RANGES.geo);
+
+  // Verify user-requested flagship channels are built-in & immediately searchable
+  assert.ok(findChannelByNumber(BUILTIN_CHANNELS, '127')?.name.includes('FIFA+'));
+  assert.ok(findChannelByNumber(BUILTIN_CHANNELS, '128')?.name.includes('TNA Wrestling'));
+  assert.equal(findChannelByNumber(BUILTIN_CHANNELS, '129')?.name, 'WWE');
+  assert.equal(findChannelByNumber(BUILTIN_CHANNELS, '131')?.name, 'Nat Geo Wild');
+  assert.equal(findChannelByNumber(BUILTIN_CHANNELS, '132')?.name, 'Discovery Family');
+
+  const curated = curateCategoryFeedChannelsSplit(
+    [
+      {
+        id: 'fifa-1',
+        name: 'FIFA+ Women (1080p)',
+        category: 'Sports',
+        sourceType: 'Live HLS',
+        countryName: 'International',
+        streamUrl: 'https://a62dad94.wurl.com/master/fifa.m3u8',
+      },
+      {
+        id: 'dash-1',
+        name: 'Unplayable DASH Stream',
+        category: 'Sports',
+        sourceType: 'Live HLS',
+        countryName: 'Japan',
+        streamUrl: 'https://example.com/stream/manifest.mpd',
+      },
+      {
+        id: 'obscure-1',
+        name: 'AAA Regional Bowling',
+        category: 'Sports',
+        sourceType: 'Live HLS',
+        countryName: 'United States',
+        streamUrl: 'http://obscure.example.org/live.m3u8',
+      },
+      {
+        id: 'bein-1',
+        name: 'beIN SPORTS XTRA (1080p)',
+        category: 'Sports',
+        sourceType: 'Live HLS',
+        countryName: 'United States',
+        streamUrl: 'https://bein-esp-xumo.amagi.tv/playlist.m3u8',
+      },
+      {
+        id: 'nfl-1',
+        name: 'NFL Channel (1080p)',
+        category: 'Sports',
+        sourceType: 'Live HLS',
+        countryName: 'United States',
+        streamUrl: 'https://amg001-nfl.amagi.tv/playlist.m3u8',
+      },
+    ],
+    'Sports',
+    10,
+  );
+
+  assert.equal(curated.channels.some((c) => /fifa\+/i.test(c.name)), true);
+  assert.equal(curated.channels.some((c) => c.streamUrl?.endsWith('.mpd')), false);
+  assert.equal(curated.channels.length, 4);
+  assert.equal(
+    curated.channels[curated.channels.length - 1].id,
+    'obscure-1',
+    'Expected recognized HD broadcasters (beIN, FIFA+, NFL) to rank ahead of obscure HTTP feeds',
+  );
+});
+

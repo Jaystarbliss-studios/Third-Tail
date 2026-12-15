@@ -8,12 +8,14 @@ export const CHANNEL_NUMBER_RANGES = {
   featured: 101,
   news: 201,
   sports: 301,
-  documentary: 401,
-  kids: 501,
-  animation: 601,
-  movies: 701,
-  geo: 801,
-  custom: 901,
+  entertainment: 401,
+  movies: 501,
+  documentary: 601,
+  kids: 701,
+  animation: 751,
+  music: 801,
+  geo: 851,
+  custom: 951,
 } as const;
 
 export const LIVE_BEHIND_THRESHOLD_SECONDS = 5;
@@ -124,6 +126,11 @@ const COUNTRY_TO_DEFAULT_LANGUAGE: Record<string, string> = {
   IE: 'English',
   NZ: 'English',
   ZA: 'English',
+  NG: 'English',
+  GH: 'English',
+  KE: 'English',
+  UG: 'English',
+  ZW: 'English',
   SG: 'English',
   DE: 'German',
   AT: 'German',
@@ -131,6 +138,10 @@ const COUNTRY_TO_DEFAULT_LANGUAGE: Record<string, string> = {
   FR: 'French',
   BE: 'French',
   LU: 'French',
+  CG: 'French',
+  CI: 'French',
+  SN: 'French',
+  CM: 'French',
   ES: 'Spanish',
   MX: 'Spanish',
   AR: 'Spanish',
@@ -458,10 +469,7 @@ export function computeLiveEdgeLagSeconds(input: {
         ? input.seekableEnd
         : null;
 
-    const liveReference =
-      syncPos !== null && seekEnd !== null
-        ? Math.max(syncPos, seekEnd)
-        : syncPos ?? seekEnd;
+    const liveReference = syncPos ?? seekEnd;
 
     if (liveReference !== null) {
       edgeLag = Math.max(0, liveReference - currentTime);
@@ -518,6 +526,11 @@ const COUNTRY_CODE_LABELS: Record<string, string> = {
   IE: 'Ireland',
   NZ: 'New Zealand',
   ZA: 'South Africa',
+  NG: 'Nigeria',
+  GH: 'Ghana',
+  KE: 'Kenya',
+  UG: 'Uganda',
+  CG: 'Congo',
   SG: 'Singapore',
   GR: 'Greece',
   UA: 'Ukraine',

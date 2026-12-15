@@ -194,9 +194,24 @@ test('Direct HTTP 403 retries once via relay, and a proxied HTTP 403 fails clean
 });
 
 test('Fatal media errors, post-start stalls, channel switches, native errors, and credential redaction behave cleanly', () => {
-  // Fatal media error: bounded 1x recovery
+  // Fatal media error: bounded 3x recovery (with audio codec swap on attempt 2)
   const mediaState = createPlaybackAttemptState(1);
   const mediaCtx = makeContext();
+  const m1 = onHlsError(mediaState, 1, mediaCtx, {
+    fatal: true,
+    type: 'mediaError',
+    details: 'bufferAppendError',
+  });
+  assert.equal(m1.action, 'recover-media');
+  const m2 = onHlsError(mediaState, 1, mediaCtx, {
+    fatal: true,
+    type: 'mediaError',
+    details: 'bufferAppendError',
+  });
+  assert.equal(m2.action, 'recover-media');
+  if (m2.action === 'recover-media') {
+    assert.equal(m2.swapAudioCodec, true);
+  }
   assert.equal(
     onHlsError(mediaState, 1, mediaCtx, {
       fatal: true,
@@ -205,12 +220,12 @@ test('Fatal media errors, post-start stalls, channel switches, native errors, an
     }).action,
     'recover-media',
   );
-  const secondMedia = onHlsError(mediaState, 1, mediaCtx, {
+  const fourthMedia = onHlsError(mediaState, 1, mediaCtx, {
     fatal: true,
     type: 'mediaError',
     details: 'bufferAppendError',
   });
-  assert.equal(secondMedia.action, 'fail');
+  assert.equal(fourthMedia.action, 'fail');
 
   // Post-start stall recovery resets on genuine playback resume
   const stallState = createPlaybackAttemptState(2);
@@ -218,7 +233,11 @@ test('Fatal media errors, post-start stalls, channel switches, native errors, an
   onManifestParsed(stallState, 2);
   onVideoPlayable(stallState, 2);
   assert.equal(onInitialLoadTimeout(stallState, 2, stallCtx).action, 'ignore');
-  assert.equal(onPostStartStallTimeout(stallState, 2, stallCtx).action, 'recover-stall');
+  const s1 = onPostStartStallTimeout(stallState, 2, stallCtx);
+  assert.equal(s1.action, 'recover-stall');
+  if (s1.action === 'recover-stall') {
+    assert.equal(s1.jumpToLiveEdge, true);
+  }
   onVideoPlayable(stallState, 2);
   assert.equal(stallState.postStartStallRecoveries, 0);
 
@@ -256,6 +275,107 @@ test('Fatal media errors, post-start stalls, channel switches, native errors, an
   });
   assert.equal(diag.httpStatus, 504);
   assert.equal(diag.category, 'expired-or-offline');
+});
+
+test('Active live TV playback survives transient 5xx/404/aborted blips and runs bounded recovery + backoff schedule', async () => {
+  const {
+    getReconnectDelayMs,
+    resetPostStartRecoveries,
+    shouldAutoFallbackToYouTube,
+  } = await import('./playbackLifecycle');
+
+  const liveState = createPlaybackAttemptState(10);
+  const liveCtx = makeContext({
+    attemptId: 10,
+    sourceMode: 'proxied',
+    proxyBaseUrl: '/api/hls-proxy',
+  });
+  onManifestParsed(liveState, 10);
+  onVideoPlayable(liveState, 10);
+
+  // Non-fatal 502/503/504/404 sliding-window segment blips during live playback are ignored so hls.js retries silently
+  assert.equal(
+    onHlsError(liveState, 10, liveCtx, {
+      fatal: false,
+      type: 'networkError',
+      details: 'fragLoadError',
+      responseCode: 503,
+      resource: 'segment',
+    }).action,
+    'ignore',
+  );
+  assert.equal(
+    onHlsError(liveState, 10, liveCtx, {
+      fatal: false,
+      type: 'networkError',
+      details: 'fragLoadError',
+      responseCode: 404,
+      resource: 'segment',
+    }).action,
+    'ignore',
+  );
+
+  // Fatal mid-stream network error triggers live-edge recovery + quality step-down before failing into No Signal
+  const r1 = onHlsError(liveState, 10, liveCtx, {
+    fatal: true,
+    type: 'networkError',
+    details: 'fragLoadError',
+    responseCode: 0,
+    resource: 'segment',
+  });
+  assert.equal(r1.action, 'recover-network');
+  if (r1.action === 'recover-network') {
+    assert.equal(r1.jumpToLiveEdge, true);
+    assert.equal(r1.stepDownQuality, false);
+  }
+
+  const r2 = onHlsError(liveState, 10, liveCtx, {
+    fatal: true,
+    type: 'networkError',
+    details: 'fragLoadError',
+    responseCode: 0,
+    resource: 'segment',
+  });
+  assert.equal(r2.action, 'recover-network');
+  if (r2.action === 'recover-network') {
+    assert.equal(r2.stepDownQuality, true);
+  }
+
+  // Sustained smooth playback resets counters
+  resetPostStartRecoveries(liveState);
+  assert.equal(liveState.postStartNetworkRecoveries, 0);
+
+  // Exhausting all 4 post-start network recoveries finally transitions to fail (TV No Signal auto-reconnect)
+  for (let i = 0; i < 4; i++) {
+    assert.equal(
+      onHlsError(liveState, 10, liveCtx, {
+        fatal: true,
+        type: 'networkError',
+        details: 'levelLoadTimeOut',
+      }).action,
+      'recover-network',
+    );
+  }
+  assert.equal(
+    onHlsError(liveState, 10, liveCtx, {
+      fatal: true,
+      type: 'networkError',
+      details: 'levelLoadTimeOut',
+    }).action,
+    'fail',
+  );
+
+  // Reconnect backoff schedule grows smoothly and caps cleanly
+  assert.equal(getReconnectDelayMs(0), 1500);
+  assert.equal(getReconnectDelayMs(1), 3000);
+  assert.equal(getReconnectDelayMs(2), 5000);
+  assert.equal(getReconnectDelayMs(5), 15000);
+  assert.equal(getReconnectDelayMs(20), 15000);
+
+  // Auto-fallback to YouTube only happens on initial tune-in, never mid-broadcast
+  assert.equal(shouldAutoFallbackToYouTube(false, true), true);
+  assert.equal(shouldAutoFallbackToYouTube(true, true), false);
+  assert.equal(shouldAutoFallbackToYouTube(false, false), false);
 });
 
 test('parseM3U preserves iptv-org #EXTVLCOPT http-referrer & http-user-agent and triggers proxy-first routing', async () => {

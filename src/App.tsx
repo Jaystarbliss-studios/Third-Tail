@@ -11,6 +11,7 @@ import {
 import { PlaylistImporter } from './components/PlaylistImporter';
 import { WatchPage } from './components/WatchPage';
 import type { SidebarGuideScope } from './components/WatchSidebar';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { BUILTIN_CHANNELS } from './lib/channels';
 import {
   STORAGE_KEYS,
@@ -36,6 +37,7 @@ import {
   type AppRoute,
 } from './lib/channelGuide';
 import {
+  ALL_DYNAMIC_FEED_KEYS,
   buildCountryFilterBuckets,
   categoryToFeedKey,
   normalizeCountryCode,
@@ -71,13 +73,21 @@ function inferFeedKeyFromChannelNumber(channelRef: string): DynamicFeedKey | nul
   if (!Number.isFinite(num)) return null;
   if (num >= 201 && num < 300) return 'news';
   if (num >= 301 && num < 400) return 'sports';
-  if (num >= 401 && num < 500) return 'documentary';
-  if (num >= 501 && num < 600) return 'kids';
-  if (num >= 601 && num < 700) return 'animation';
-  if (num >= 701 && num < 800) return 'movies';
-  if (num >= 801 && num < 900) return 'news';
+  if (num >= 401 && num < 500) return 'entertainment';
+  if (num >= 501 && num < 600) return 'movies';
+  if (num >= 601 && num < 700) return 'documentary';
+  if (num >= 701 && num < 750) return 'kids';
+  if (num >= 751 && num < 800) return 'animation';
+  if (num >= 801 && num < 850) return 'music';
+  if (num >= 851 && num < 950) return 'news';
   return null;
 }
+
+const BUILTIN_STREAM_URL_SET = new Set(
+  BUILTIN_CHANNELS.map((ch) => (ch.streamUrl ?? '').trim().toLowerCase()).filter(
+    Boolean,
+  ),
+);
 
 export default function App() {
   const envProxyUrl = useMemo(() => getConfiguredProxyUrl(), []);
@@ -149,8 +159,9 @@ export default function App() {
     route.page === 'browse' ? route.section : 'discover',
   );
   const [selectedCategory, setSelectedCategory] =
-    useState<DirectoryCategory>('Featured');
+    useState<DirectoryCategory>('All Channels');
   const [selectedLanguage, setSelectedLanguage] = useState<string>('ALL');
+  const [selectedCountry, setSelectedCountry] = useState<string>('ALL');
   const [sortBy, setSortBy] = useState<ChannelSortOrder>('number');
   const [vpnMode, setVpnMode] = useState(false);
   const [vpnCategory, setVpnCategory] = useState<DynamicFeedKey>('news');
@@ -159,7 +170,8 @@ export default function App() {
   const [importerOpen, setImporterOpen] = useState(false);
 
   // Watch Page collapsible sidebar guide state
-  const [sidebarScope, setSidebarScope] = useState<SidebarGuideScope>('Featured');
+  const [sidebarScope, setSidebarScope] =
+    useState<SidebarGuideScope>('All Channels');
   const [sidebarLanguage, setSidebarLanguage] = useState<string>('ALL');
   const [sidebarCountry, setSidebarCountry] = useState<string>('ALL');
   const [sidebarSearch, setSidebarSearch] = useState<string>('');
@@ -200,6 +212,9 @@ export default function App() {
   const [dynamicFeeds, setDynamicFeeds] = useState<
     Partial<Record<DynamicFeedKey, DynamicFeedBucket>>
   >({});
+  const [allFeedsLoading, setAllFeedsLoading] = useState<boolean>(true);
+  const [allFeedsLoaded, setAllFeedsLoaded] = useState<boolean>(false);
+  const [allFeedsRetryToken, setAllFeedsRetryToken] = useState<number>(0);
   const [loadingFeedKey, setLoadingFeedKey] = useState<DynamicFeedKey | null>(
     null,
   );
@@ -300,13 +315,103 @@ export default function App() {
     };
   }, []);
 
-  // Determine which dynamic feed key is needed by the active Browse tab OR the Watch Sidebar / direct URL
+  // Immediately load ALL live channel directories on first paint so 3-digit channel dialing,
+  // global search, and multi-language browsing work instantaneously without visiting tabs first.
+  useEffect(() => {
+    let cancelled = false;
+    setAllFeedsLoading(true);
+    setFeedError(null);
+
+    fetch('/api/all-channels')
+      .then(async (res) => {
+        const contentType = res.headers.get('content-type') || '';
+        const data = contentType.includes('application/json')
+          ? await res.json()
+          : null;
+        if (!res.ok || !data) {
+          throw new Error(
+            data?.error ||
+              `Live channel directory service unavailable (HTTP ${res.status}).`,
+          );
+        }
+        if (cancelled || !data?.feeds || typeof data.feeds !== 'object') {
+          return;
+        }
+
+        const nextFeeds: Partial<Record<DynamicFeedKey, DynamicFeedBucket>> = {};
+        const seenGlobalUrls = new Set<string>(BUILTIN_STREAM_URL_SET);
+        const seenGeoUrls = new Set<string>();
+        let nextGeoNumber = CHANNEL_NUMBER_RANGES.geo;
+
+        for (const key of ALL_DYNAMIC_FEED_KEYS) {
+          const entry = data.feeds[key];
+          if (!entry || !Array.isArray(entry.channels)) continue;
+
+          const dedupedGlobal = (entry.channels as Channel[]).filter((ch) => {
+            const urlKey = (ch.streamUrl ?? '').trim().toLowerCase();
+            if (!urlKey || seenGlobalUrls.has(urlKey)) return false;
+            seenGlobalUrls.add(urlKey);
+            return true;
+          });
+
+          const numberedGlobal = assignChannelNumbers(
+            dedupedGlobal,
+            CHANNEL_NUMBER_RANGES[key],
+          );
+
+          const rawGeo = Array.isArray(entry.geoRestrictedChannels)
+            ? (entry.geoRestrictedChannels as Channel[])
+            : [];
+          const dedupedGeo = rawGeo.filter((ch) => {
+            const urlKey = (ch.streamUrl ?? '').trim().toLowerCase();
+            if (!urlKey || seenGeoUrls.has(urlKey)) return false;
+            seenGeoUrls.add(urlKey);
+            return true;
+          });
+          const numberedGeo = assignChannelNumbers(dedupedGeo, nextGeoNumber);
+          nextGeoNumber += numberedGeo.length;
+
+          nextFeeds[key] = {
+            channels: numberedGlobal,
+            geoRestrictedChannels: numberedGeo,
+          };
+        }
+
+        setDynamicFeeds(nextFeeds);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setFeedError(
+            err instanceof Error
+              ? err.message
+              : 'Could not reach the live channel directory.',
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setAllFeedsLoading(false);
+          setAllFeedsLoaded(true);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [allFeedsRetryToken]);
+
+  // Determine which dynamic feed key is active if a user explicitly retries a failed category
   const activeFeedKey: DynamicFeedKey | null = useMemo(() => {
     if (route.page === 'watch') {
       if (sidebarScope === 'Geo-Restricted') {
         return vpnCategory;
       }
-      if (sidebarScope !== 'Featured' && sidebarScope !== 'Favorites' && sidebarScope !== 'Custom') {
+      if (
+        sidebarScope !== 'All Channels' &&
+        sidebarScope !== 'Featured' &&
+        sidebarScope !== 'Favorites' &&
+        sidebarScope !== 'Custom'
+      ) {
         const key = categoryToFeedKey(sidebarScope);
         if (key) return key;
       }
@@ -322,9 +427,9 @@ export default function App() {
 
   const isActiveFeedLoaded = Boolean(activeFeedKey && dynamicFeeds[activeFeedKey]);
 
+  // Fallback per-category loader only if the initial bulk load finished without this specific feed (or on manual retry)
   useEffect(() => {
-    if (!activeFeedKey) {
-      setFeedError(null);
+    if (!allFeedsLoaded || !activeFeedKey) {
       return;
     }
     if (isActiveFeedLoaded && feedRetryToken === 0) {
@@ -338,14 +443,24 @@ export default function App() {
 
     fetch(`/api/category-feed?category=${encodeURIComponent(activeFeedKey)}`)
       .then(async (res) => {
-        const data = await res.json();
-        if (!res.ok) {
-          throw new Error(data?.error || 'Failed to load live category feed.');
+        const contentType = res.headers.get('content-type') || '';
+        const data = contentType.includes('application/json')
+          ? await res.json()
+          : null;
+        if (!res.ok || !data) {
+          throw new Error(
+            data?.error ||
+              `Category feed service unavailable (HTTP ${res.status}).`,
+          );
         }
         if (!cancelled && Array.isArray(data.channels)) {
           const rangeStart = CHANNEL_NUMBER_RANGES[activeFeedKey];
+          const dedupedGlobal = (data.channels as Channel[]).filter((ch) => {
+            const urlKey = (ch.streamUrl ?? '').trim().toLowerCase();
+            return Boolean(urlKey) && !BUILTIN_STREAM_URL_SET.has(urlKey);
+          });
           const numberedGlobal = assignChannelNumbers(
-            data.channels as Channel[],
+            dedupedGlobal,
             rangeStart,
           );
           const numberedGeo = Array.isArray(data.geoRestrictedChannels)
@@ -384,7 +499,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [activeFeedKey, feedRetryToken, isActiveFeedLoaded]);
+  }, [allFeedsLoaded, activeFeedKey, feedRetryToken, isActiveFeedLoaded]);
 
   // Persist non-sensitive client data to localStorage
   useEffect(() => {
@@ -423,18 +538,36 @@ export default function App() {
     [xtreamSession, customM3uChannels],
   );
 
-  // Full channel index across Featured, dynamic feeds, and custom/Xtream (with 3-digit channel numbers)
-  const numberedKnownChannels = useMemo(() => {
+  // All globally playable channels in canonical 3-digit channel order (Featured + all live categories + Custom)
+  const allGlobalChannels = useMemo(() => {
     const map = new Map<string, Channel>();
     for (const ch of BUILTIN_CHANNELS) map.set(ch.id, ch);
-    for (const bucket of Object.values(dynamicFeeds)) {
+    for (const key of ALL_DYNAMIC_FEED_KEYS) {
+      const bucket = dynamicFeeds[key];
       if (!bucket) continue;
       for (const ch of bucket.channels) map.set(ch.id, ch);
-      for (const ch of bucket.geoRestrictedChannels) map.set(ch.id, ch);
     }
     for (const ch of customAllChannels) map.set(ch.id, ch);
     return Array.from(map.values());
   }, [dynamicFeeds, customAllChannels]);
+
+  const allGeoChannels = useMemo(() => {
+    const map = new Map<string, Channel>();
+    for (const key of ALL_DYNAMIC_FEED_KEYS) {
+      const bucket = dynamicFeeds[key];
+      if (!bucket) continue;
+      for (const ch of bucket.geoRestrictedChannels) map.set(ch.id, ch);
+    }
+    return Array.from(map.values());
+  }, [dynamicFeeds]);
+
+  // Full channel index across Featured, all dynamic feeds, geo-restricted, and custom/Xtream (with 3-digit numbers)
+  const numberedKnownChannels = useMemo(() => {
+    const map = new Map<string, Channel>();
+    for (const ch of allGlobalChannels) map.set(ch.id, ch);
+    for (const ch of allGeoChannels) map.set(ch.id, ch);
+    return Array.from(map.values());
+  }, [allGlobalChannels, allGeoChannels]);
 
   // Sync browser Back / Forward buttons cleanly with route state
   useEffect(() => {
@@ -572,16 +705,29 @@ export default function App() {
 
   const categoryCounts = useMemo(() => {
     const counts: Partial<Record<DirectoryCategory, number>> = {
+      'All Channels': allGlobalChannels.length,
       Featured: BUILTIN_CHANNELS.length,
       Custom: customAllChannels.length,
     };
-    for (const [key, bucket] of Object.entries(dynamicFeeds)) {
-      if (!bucket) continue;
+    for (const key of ALL_DYNAMIC_FEED_KEYS) {
       const cap = (key.charAt(0).toUpperCase() + key.slice(1)) as DirectoryCategory;
-      counts[cap] = bucket.channels.length;
+      const builtinInCat = BUILTIN_CHANNELS.filter((ch) => ch.category === cap).length;
+      const bucket = dynamicFeeds[key];
+      counts[cap] = builtinInCat + (bucket ? bucket.channels.length : 0);
     }
     return counts;
-  }, [customAllChannels.length, dynamicFeeds]);
+  }, [allGlobalChannels.length, customAllChannels.length, dynamicFeeds]);
+
+  const sidebarScopeCounts = useMemo<
+    Partial<Record<SidebarGuideScope, number>>
+  >(
+    () => ({
+      ...categoryCounts,
+      Favorites: favoriteIdsList.length,
+      'Geo-Restricted': allGeoChannels.length,
+    }),
+    [categoryCounts, favoriteIdsList.length, allGeoChannels.length],
+  );
 
   const activeVpnGeoList = useMemo(
     () => dynamicFeeds[vpnCategory]?.geoRestrictedChannels ?? [],
@@ -598,21 +744,13 @@ export default function App() {
       const bucket = dynamicFeeds[vpnCategory];
       return bucket ? bucket.geoRestrictedChannels.length : null;
     }
-    const currentKey = categoryToFeedKey(selectedCategory);
-    if (currentKey && dynamicFeeds[currentKey]) {
-      return dynamicFeeds[currentKey]!.geoRestrictedChannels.length;
+    if (allGeoChannels.length > 0) {
+      return allGeoChannels.length;
     }
-    const loadedBuckets = Object.values(dynamicFeeds).filter(
-      (b): b is DynamicFeedBucket => Boolean(b),
-    );
-    if (loadedBuckets.length === 0) return null;
-    return loadedBuckets.reduce(
-      (sum, bucket) => sum + bucket.geoRestrictedChannels.length,
-      0,
-    );
-  }, [vpnMode, vpnCategory, selectedCategory, dynamicFeeds]);
+    return allFeedsLoaded ? 0 : null;
+  }, [vpnMode, vpnCategory, dynamicFeeds, allGeoChannels.length, allFeedsLoaded]);
 
-  // Browse directory scope before language/search filtering
+  // Browse directory scope before language/country/search filtering
   const currentDirectoryScopeChannels = useMemo(() => {
     if (navSection === 'favorites') {
       return numberedKnownChannels.filter((ch) => favoriteIds.has(ch.id));
@@ -622,6 +760,9 @@ export default function App() {
         ? activeVpnGeoList
         : activeVpnGeoList.filter((ch) => ch.countryName === selectedVpnCountry);
     }
+    if (selectedCategory === 'All Channels') {
+      return allGlobalChannels;
+    }
     if (selectedCategory === 'Featured') {
       return BUILTIN_CHANNELS;
     }
@@ -629,7 +770,11 @@ export default function App() {
       return customAllChannels;
     }
     const feedKey = categoryToFeedKey(selectedCategory);
-    return feedKey ? dynamicFeeds[feedKey]?.channels ?? [] : [];
+    const builtinInCat = BUILTIN_CHANNELS.filter(
+      (ch) => ch.category === selectedCategory,
+    );
+    const dynamicInCat = feedKey ? dynamicFeeds[feedKey]?.channels ?? [] : [];
+    return [...builtinInCat, ...dynamicInCat];
   }, [
     navSection,
     numberedKnownChannels,
@@ -638,12 +783,18 @@ export default function App() {
     selectedVpnCountry,
     activeVpnGeoList,
     selectedCategory,
+    allGlobalChannels,
     customAllChannels,
     dynamicFeeds,
   ]);
 
   const languageBuckets = useMemo(
     () => buildLanguageBuckets(currentDirectoryScopeChannels),
+    [currentDirectoryScopeChannels],
+  );
+
+  const countryBuckets = useMemo(
+    () => buildCountryBuckets(currentDirectoryScopeChannels),
     [currentDirectoryScopeChannels],
   );
 
@@ -656,6 +807,7 @@ export default function App() {
         query: searchQuery,
         favoriteIds,
         language: selectedLanguage,
+        country: vpnMode ? 'ALL' : selectedCountry,
         sortBy,
         preScopedCategory: true,
       }),
@@ -666,12 +818,17 @@ export default function App() {
       searchQuery,
       favoriteIds,
       selectedLanguage,
+      vpnMode,
+      selectedCountry,
       sortBy,
     ],
   );
 
-  // Watch Page Sidebar channel scope (supports Featured, Favorites, all categories, Custom, Geo-Restricted)
+  // Watch Page Sidebar channel scope (supports All Channels, Featured, Favorites, all categories, Custom, Geo-Restricted)
   const sidebarScopeChannels = useMemo(() => {
+    if (sidebarScope === 'All Channels') {
+      return allGlobalChannels;
+    }
     if (sidebarScope === 'Favorites') {
       return numberedKnownChannels.filter((ch) => favoriteIds.has(ch.id));
     }
@@ -682,16 +839,21 @@ export default function App() {
       return customAllChannels;
     }
     if (sidebarScope === 'Geo-Restricted') {
-      return activeVpnGeoList;
+      return allGeoChannels;
     }
     const feedKey = categoryToFeedKey(sidebarScope);
-    return feedKey ? dynamicFeeds[feedKey]?.channels ?? [] : [];
+    const builtinInCat = BUILTIN_CHANNELS.filter(
+      (ch) => ch.category === sidebarScope,
+    );
+    const dynamicInCat = feedKey ? dynamicFeeds[feedKey]?.channels ?? [] : [];
+    return [...builtinInCat, ...dynamicInCat];
   }, [
     sidebarScope,
+    allGlobalChannels,
     numberedKnownChannels,
     favoriteIds,
     customAllChannels,
-    activeVpnGeoList,
+    allGeoChannels,
     dynamicFeeds,
   ]);
 
@@ -710,7 +872,7 @@ export default function App() {
       filterChannels({
         channels: sidebarScopeChannels,
         view: sidebarScope === 'Favorites' ? 'favorites' : 'discover',
-        category: 'Featured',
+        category: 'All Channels',
         query: sidebarSearch,
         favoriteIds,
         language: sidebarLanguage,
@@ -867,12 +1029,21 @@ export default function App() {
           allChannels={numberedKnownChannels}
           sidebarChannels={sidebarVisibleChannels}
           sidebarScope={sidebarScope}
+          sidebarScopeCounts={sidebarScopeCounts}
           sidebarLanguage={sidebarLanguage}
           sidebarCountry={sidebarCountry}
           sidebarSearch={sidebarSearch}
           sidebarLanguageBuckets={sidebarLanguageBuckets}
           sidebarCountryBuckets={sidebarCountryBuckets}
-          sidebarLoading={Boolean(activeFeedKey && loadingFeedKey === activeFeedKey)}
+          sidebarLoading={Boolean(
+            (allFeedsLoading &&
+              sidebarScope !== 'All Channels' &&
+              sidebarScope !== 'Featured' &&
+              sidebarScope !== 'Favorites' &&
+              sidebarScope !== 'Custom') ||
+              (activeFeedKey && loadingFeedKey === activeFeedKey),
+          )}
+          sidebarSyncingAll={allFeedsLoading}
           sidebarError={activeFeedKey ? feedError : null}
           proxyBaseUrl={proxyBaseUrl}
           relayKind={relayKind}
@@ -902,7 +1073,13 @@ export default function App() {
           onSelectSidebarLanguage={setSidebarLanguage}
           onSelectSidebarCountry={setSidebarCountry}
           onSidebarSearchChange={setSidebarSearch}
-          onRetrySidebarFeed={() => setFeedRetryToken((n) => n + 1)}
+          onRetrySidebarFeed={() => {
+            if (!allFeedsLoaded || Object.keys(dynamicFeeds).length === 0) {
+              setAllFeedsRetryToken((n) => n + 1);
+            } else {
+              setFeedRetryToken((n) => n + 1);
+            }
+          }}
           onOpenImporter={() => setImporterOpen(true)}
           onDisconnectXtream={handleDisconnectXtream}
         />
@@ -976,6 +1153,8 @@ export default function App() {
               categoryCounts={categoryCounts}
               languageBuckets={languageBuckets}
               selectedLanguage={selectedLanguage}
+              countryBuckets={countryBuckets}
+              selectedCountry={selectedCountry}
               sortBy={sortBy}
               vpnMode={vpnMode}
               vpnCategory={vpnCategory}
@@ -985,7 +1164,15 @@ export default function App() {
               selectedVpnCountry={selectedVpnCountry}
               detectedRegion={detectedRegion}
               epgPrograms={epgPrograms}
-              isLoadingCategory={Boolean(activeFeedKey && loadingFeedKey === activeFeedKey)}
+              isLoadingCategory={Boolean(
+                (allFeedsLoading &&
+                  (vpnMode ||
+                    (selectedCategory !== 'All Channels' &&
+                      selectedCategory !== 'Featured' &&
+                      selectedCategory !== 'Custom'))) ||
+                  (activeFeedKey && loadingFeedKey === activeFeedKey),
+              )}
+              isSyncingAllFeeds={allFeedsLoading}
               categoryError={activeFeedKey ? feedError : null}
               searchQuery={searchQuery}
               favoriteIds={favoriteIds}
@@ -993,6 +1180,7 @@ export default function App() {
                 setVpnMode(false);
                 setSelectedCategory(cat);
                 setSelectedLanguage('ALL');
+                setSelectedCountry('ALL');
                 const maybeKey = categoryToFeedKey(cat);
                 if (maybeKey) {
                   setVpnCategory(maybeKey);
@@ -1001,6 +1189,7 @@ export default function App() {
                 setFeedRetryToken(0);
               }}
               onSelectLanguage={setSelectedLanguage}
+              onSelectCountry={setSelectedCountry}
               onSortChange={setSortBy}
               onEnterVpnMode={() => {
                 const currentKey = categoryToFeedKey(selectedCategory);
@@ -1009,6 +1198,7 @@ export default function App() {
                 }
                 setSelectedVpnCountry('ALL');
                 setSelectedLanguage('ALL');
+                setSelectedCountry('ALL');
                 setVpnMode(true);
                 setFeedRetryToken(0);
               }}
@@ -1020,7 +1210,13 @@ export default function App() {
               }}
               onSelectVpnCountry={setSelectedVpnCountry}
               onRefreshRegion={() => void detectVpnRegion()}
-              onRetryCategory={() => setFeedRetryToken((n) => n + 1)}
+              onRetryCategory={() => {
+                if (!allFeedsLoaded || Object.keys(dynamicFeeds).length === 0) {
+                  setAllFeedsRetryToken((n) => n + 1);
+                } else {
+                  setFeedRetryToken((n) => n + 1);
+                }
+              }}
               onSearchChange={setSearchQuery}
               onSelectChannel={handleSelectChannel}
               onToggleFavorite={handleToggleFavorite}
@@ -1031,7 +1227,13 @@ export default function App() {
 
           <footer className="relative z-10 border-t border-[#292930] bg-[#0B0B0F] py-8">
             <div className="mx-auto flex max-w-7xl flex-col items-start justify-between gap-2 px-4 text-xs text-[#71717A] sm:flex-row sm:items-center sm:px-6 lg:px-10">
-              <span className="font-display font-bold tracking-[0.2em] text-[#F4F4F5]/85">
+              <span className="inline-flex items-center gap-2 font-display font-bold tracking-[0.2em] text-[#F4F4F5]/85">
+                <img
+                  src="/logo-mark.png"
+                  alt=""
+                  referrerPolicy="no-referrer"
+                  className="h-5 w-5 rounded border border-[#292930] object-cover"
+                />
                 THIRD TAIL
               </span>
               <span>
@@ -1060,6 +1262,7 @@ export default function App() {
         onDisconnectXtream={handleDisconnectXtream}
         onRemoveM3uPlaylist={handleRemoveM3uPlaylist}
       />
+      <OfflineIndicator />
     </div>
   );
 }

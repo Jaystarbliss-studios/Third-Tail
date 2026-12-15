@@ -6,11 +6,40 @@ import type {
 } from '../types/channel';
 import { buildStreamFailureDiagnostic } from './playerDiagnostics';
 
-export const INITIAL_LOAD_TIMEOUT_MS = 12_000;
-export const POST_START_STALL_TIMEOUT_MS = 10_000;
-export const MAX_PRE_START_NETWORK_RETRIES = 1;
-export const MAX_FATAL_MEDIA_RECOVERIES = 1;
-export const MAX_POST_START_STALL_RECOVERIES = 2;
+export const INITIAL_LOAD_TIMEOUT_MS = 16_000;
+export const POST_START_STALL_TIMEOUT_MS = 16_000;
+export const MAX_PRE_START_NETWORK_RETRIES = 2;
+export const MAX_POST_START_NETWORK_RECOVERIES = 4;
+export const MAX_FATAL_MEDIA_RECOVERIES = 3;
+export const MAX_POST_START_STALL_RECOVERIES = 4;
+
+export const RECONNECT_BACKOFF_SCHEDULE_MS = [
+  1_500,
+  3_000,
+  5_000,
+  8_000,
+  12_000,
+  15_000,
+] as const;
+
+export function getReconnectDelayMs(attemptIndex: number): number {
+  const safeIndex = Math.max(0, Math.floor(attemptIndex));
+  return RECONNECT_BACKOFF_SCHEDULE_MS[
+    Math.min(safeIndex, RECONNECT_BACKOFF_SCHEDULE_MS.length - 1)
+  ];
+}
+
+/**
+ * Only automatically switch to a YouTube fallback when initial tune-in fails.
+ * Once a live HLS broadcast is already playing, keep the viewer in the TV
+ * "No Signal" auto-reconnect loop instead of ripping them out of the stream.
+ */
+export function shouldAutoFallbackToYouTube(
+  hadPlaybackStarted: boolean,
+  hasFallback: boolean,
+): boolean {
+  return !hadPlaybackStarted && hasFallback;
+}
 
 export interface PlaybackAttemptContext {
   attemptId: number;
@@ -29,6 +58,7 @@ export interface PlaybackAttemptState {
   terminal: boolean;
   cancelled: boolean;
   preStartNetworkRetries: number;
+  postStartNetworkRecoveries: number;
   mediaRecoveryAttempts: number;
   postStartStallRecoveries: number;
 }
@@ -37,9 +67,26 @@ export type PlaybackDecision =
   | { action: 'ignore' }
   | { action: 'manifest-parsed' }
   | { action: 'playback-started' }
-  | { action: 'recover-network'; retryCount: number; message: string }
-  | { action: 'recover-media'; retryCount: number; message: string }
-  | { action: 'recover-stall'; retryCount: number; message: string }
+  | {
+      action: 'recover-network';
+      retryCount: number;
+      message: string;
+      jumpToLiveEdge?: boolean;
+      stepDownQuality?: boolean;
+    }
+  | {
+      action: 'recover-media';
+      retryCount: number;
+      message: string;
+      swapAudioCodec?: boolean;
+    }
+  | {
+      action: 'recover-stall';
+      retryCount: number;
+      message: string;
+      jumpToLiveEdge?: boolean;
+      stepDownQuality?: boolean;
+    }
   | {
       action: 'escalate-to-proxy';
       diagnostic: StreamFailureDiagnostic;
@@ -60,6 +107,7 @@ export function createPlaybackAttemptState(
     terminal: false,
     cancelled: false,
     preStartNetworkRetries: 0,
+    postStartNetworkRecoveries: 0,
     mediaRecoveryAttempts: 0,
     postStartStallRecoveries: 0,
   };
@@ -90,7 +138,7 @@ export function onManifestParsed(
 
 /**
  * Genuine HTMLVideoElement `canplay` / `playing` handler:
- * Marks playback as genuinely started and resets stall recovery counters.
+ * Marks playback as genuinely started and resets post-start recovery counters.
  */
 export function onVideoPlayable(
   state: PlaybackAttemptState,
@@ -101,7 +149,19 @@ export function onVideoPlayable(
   }
   state.started = true;
   state.postStartStallRecoveries = 0;
+  state.postStartNetworkRecoveries = 0;
+  state.mediaRecoveryAttempts = 0;
   return { action: 'playback-started' };
+}
+
+/**
+ * Called after sustained smooth playback progress to clear prior transient recovery counts.
+ */
+export function resetPostStartRecoveries(state: PlaybackAttemptState): void {
+  if (!state.started || state.cancelled || state.terminal) return;
+  state.postStartStallRecoveries = 0;
+  state.postStartNetworkRecoveries = 0;
+  state.mediaRecoveryAttempts = 0;
 }
 
 export function cancelPlaybackAttempt(state: PlaybackAttemptState): void {
@@ -190,8 +250,9 @@ export function onHlsError(
 
   const failureStage = getCurrentFailureStage(state);
 
-  // Immediately escalate CORS (status 0) in direct mode without wasting redundant retries
+  // Immediately escalate pre-start CORS (status 0) in direct mode without wasting redundant retries
   if (
+    !state.started &&
     error.type === 'networkError' &&
     error.responseCode === 0 &&
     ctx.sourceMode === 'direct' &&
@@ -211,37 +272,38 @@ export function onHlsError(
     return resolveTerminalOrRelay(state, ctx, diagnostic);
   }
 
-  // Non-fatal network error: short-circuit hard HTTP errors; allow 1 retry on transient blips
+  // Non-fatal network error handling
   if (!error.fatal && error.type === 'networkError') {
-    if (
-      typeof error.responseCode === 'number' &&
-      (error.responseCode === 403 ||
-        error.responseCode === 451 ||
-        error.responseCode === 404 ||
-        error.responseCode === 410 ||
-        error.responseCode >= 500)
-    ) {
-      const diagnostic = buildStreamFailureDiagnostic({
-        channelId: ctx.channelId,
-        channelName: ctx.channelName,
-        playerMode: ctx.sourceMode,
-        failureStage,
-        hlsErrorType: error.type,
-        hlsErrorDetail: error.details,
-        httpStatus: error.responseCode,
-        resource: error.resource,
-        errorTypeHint: 'networkError',
-      });
-      return resolveTerminalOrRelay(state, ctx, diagnostic);
-    }
-
     if (!state.started) {
+      // Pre-start hard HTTP errors short-circuit cleanly
+      if (
+        typeof error.responseCode === 'number' &&
+        (error.responseCode === 403 ||
+          error.responseCode === 451 ||
+          error.responseCode === 404 ||
+          error.responseCode === 410 ||
+          error.responseCode >= 500)
+      ) {
+        const diagnostic = buildStreamFailureDiagnostic({
+          channelId: ctx.channelId,
+          channelName: ctx.channelName,
+          playerMode: ctx.sourceMode,
+          failureStage,
+          hlsErrorType: error.type,
+          hlsErrorDetail: error.details,
+          httpStatus: error.responseCode,
+          resource: error.resource,
+          errorTypeHint: 'networkError',
+        });
+        return resolveTerminalOrRelay(state, ctx, diagnostic);
+      }
+
       if (state.preStartNetworkRetries < MAX_PRE_START_NETWORK_RETRIES) {
         state.preStartNetworkRetries += 1;
         return {
           action: 'recover-network',
           retryCount: state.preStartNetworkRetries,
-          message: 'Retrying live stream connection...',
+          message: 'Connecting to broadcast...',
         };
       }
       const diagnostic = buildStreamFailureDiagnostic({
@@ -258,41 +320,49 @@ export function onHlsError(
       return resolveTerminalOrRelay(state, ctx, diagnostic);
     }
 
-    if (state.postStartStallRecoveries < MAX_POST_START_STALL_RECOVERIES) {
-      state.postStartStallRecoveries += 1;
-      return {
-        action: 'recover-network',
-        retryCount: state.postStartStallRecoveries,
-        message: 'Live stream interrupted — reconnecting...',
-      };
-    }
-
-    const diagnostic = buildStreamFailureDiagnostic({
-      channelId: ctx.channelId,
-      channelName: ctx.channelName,
-      playerMode: ctx.sourceMode,
-      failureStage,
-      hlsErrorType: error.type,
-      hlsErrorDetail: error.details,
-      httpStatus: error.responseCode,
-      resource: error.resource,
-      errorTypeHint: 'networkError',
-    });
-    return resolveTerminalOrRelay(state, ctx, diagnostic);
+    // Active live playback: let hls.js handle non-fatal fragment/playlist retries silently!
+    // Satellite & IPTV origin servers routinely drop a single chunk or emit a transient 502/503/504/404
+    // right at the live sliding-window edge; never tear down an active TV broadcast on non-fatal blips.
+    return { action: 'ignore' };
   }
 
   if (!error.fatal) {
     return { action: 'ignore' };
   }
 
-  // Fatal media error: bounded recoverMediaError() once before failing
+  // Fatal network error DURING active live playback:
+  // Run bounded in-session recovery (jumping to fresh live edge + stepping down quality if needed)
+  // before escalating to proxy or entering the TV "No Signal" auto-reconnect screen.
+  if (error.type === 'networkError' && state.started) {
+    const isHardAccessDenied =
+      error.responseCode === 401 ||
+      error.responseCode === 403 ||
+      error.responseCode === 451;
+
+    if (
+      !isHardAccessDenied &&
+      state.postStartNetworkRecoveries < MAX_POST_START_NETWORK_RECOVERIES
+    ) {
+      state.postStartNetworkRecoveries += 1;
+      return {
+        action: 'recover-network',
+        retryCount: state.postStartNetworkRecoveries,
+        message: 'Reconnecting to broadcast...',
+        jumpToLiveEdge: true,
+        stepDownQuality: state.postStartNetworkRecoveries >= 2,
+      };
+    }
+  }
+
+  // Fatal media error: bounded recoverMediaError() (with audio codec swap on attempt 2) before failing
   if (error.type === 'mediaError') {
     if (state.mediaRecoveryAttempts < MAX_FATAL_MEDIA_RECOVERIES) {
       state.mediaRecoveryAttempts += 1;
       return {
         action: 'recover-media',
         retryCount: state.mediaRecoveryAttempts,
-        message: 'Recovering media decoder...',
+        message: 'Resyncing broadcast stream...',
+        swapAudioCodec: state.mediaRecoveryAttempts === 2,
       };
     }
     const diagnostic = buildStreamFailureDiagnostic({
@@ -370,7 +440,9 @@ export function onPostStartStallTimeout(
     return {
       action: 'recover-stall',
       retryCount: state.postStartStallRecoveries,
-      message: `Stream stalled — recovery attempt ${state.postStartStallRecoveries} of ${MAX_POST_START_STALL_RECOVERIES}...`,
+      message: 'Reconnecting to live edge...',
+      jumpToLiveEdge: true,
+      stepDownQuality: state.postStartStallRecoveries >= 2,
     };
   }
   const diagnostic = buildStreamFailureDiagnostic({

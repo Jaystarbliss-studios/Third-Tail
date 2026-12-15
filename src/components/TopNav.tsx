@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Plus, Search, X } from 'lucide-react';
 import type { Channel } from '../types/channel';
 import { GlobalChannelSearch } from './GlobalChannelSearch';
+import { PWAInstallButton } from './PWAInstallButton';
 
 export type NavSection = 'discover' | 'favorites';
 
@@ -39,21 +40,14 @@ export function TopNav({
         >
           <span
             aria-hidden="true"
-            className="flex h-7 w-7 items-center justify-center rounded-md border border-[#292930] bg-[#17171E] transition-colors duration-200 group-hover:border-[#D51D45]/60 sm:h-8 sm:w-8"
+            className="flex h-7 w-7 items-center justify-center overflow-hidden rounded-md border border-[#292930] bg-[#05080F] transition-colors duration-200 group-hover:border-[#D51D45]/70 sm:h-8 sm:w-8"
           >
-            <svg
-              viewBox="0 0 24 24"
-              className="h-3.5 w-3.5 text-[#D51D45] sm:h-4 sm:w-4"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.4"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="M5 6.5h14" />
-              <path d="M12 6.5v11" />
-              <path d="M7.5 11.5h9" strokeOpacity="0.65" />
-            </svg>
+            <img
+              src="/logo-mark.png"
+              alt=""
+              referrerPolicy="no-referrer"
+              className="h-full w-full object-cover"
+            />
           </span>
           <span className="font-display text-xs font-bold tracking-[0.11em] text-[#F4F4F5] transition-colors duration-200 group-hover:text-white sm:text-[15px] sm:tracking-[0.2em]">
             THIRD TAIL
@@ -139,14 +133,16 @@ export function TopNav({
             )}
           </button>
 
+          <PWAInstallButton />
+
           <button
             type="button"
             onClick={onOpenImporter}
             aria-label="Import Playlist"
-            className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[#D51D45]/45 bg-[#D51D45]/12 px-2.5 text-xs font-medium text-[#F4F4F5] transition-colors duration-200 hover:border-[#D51D45] hover:bg-[#D51D45] hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D51D45] sm:h-9 sm:gap-2 sm:px-3.5"
+            title="Import Playlist"
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-[#D51D45]/45 bg-[#D51D45]/12 text-xs font-medium text-[#F4F4F5] transition-colors duration-200 hover:border-[#D51D45] hover:bg-[#D51D45] hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D51D45] sm:h-9 sm:w-auto sm:gap-2 sm:px-3.5"
           >
             <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-            <span className="sm:hidden">Import</span>
             <span className="hidden sm:inline">Import Playlist</span>
           </button>
         </div>
