@@ -95,7 +95,7 @@ export default defineConfig(() => {
               handler: 'NetworkOnly',
             },
             {
-              urlPattern: /\/api\/(all-channels|category-feed|epg)/i,
+              urlPattern: /\/api\/(all-channels|world-channels|fast-channels|category-feed|epg)/i,
               handler: 'NetworkFirst',
               options: {
                 cacheName: 'thirdtail-api-cache',
@@ -140,7 +140,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
+          enabled: false,
           type: 'module',
         },
       }),

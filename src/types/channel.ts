@@ -8,9 +8,20 @@ export type ChannelCategory =
   | 'Animation'
   | 'Movies'
   | 'Music'
+  | 'General'
   | 'Custom';
 
 export type DirectoryCategory = 'All Channels' | ChannelCategory;
+
+export type WorldRegion =
+  | 'ALL'
+  | 'Nigeria'
+  | 'Africa'
+  | 'Europe'
+  | 'Americas'
+  | 'Asia'
+  | 'Middle East'
+  | 'Oceania';
 
 export type PlayerSourceMode = 'direct' | 'proxied' | 'fallback';
 

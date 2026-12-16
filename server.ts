@@ -1,3 +1,4 @@
+import http from 'node:http';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
@@ -8,13 +9,18 @@ import {
   handleAllChannels,
   handleCategoryFeed,
   handleEpg,
+  handleFastChannels,
   handleHlsProxy,
   handleHlsProxyStatus,
   handleParseM3u,
+  handleWorldChannels,
   handleXtream,
   handleXtreamEpg,
   loadCategoryFeed,
+  loadFastCatalog,
+  loadWorldCatalog,
 } from './src/server/apiHandlers';
+import { VITE_NO_HMR_CLIENT_MODULE } from './src/server/viteClientShim';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -119,6 +125,14 @@ async function startServer() {
     await sendWebResponse(await handleAllChannels(), res);
   });
 
+  app.get('/api/world-channels', async (_req, res) => {
+    await sendWebResponse(await handleWorldChannels(), res);
+  });
+
+  app.get('/api/fast-channels', async (_req, res) => {
+    await sendWebResponse(await handleFastChannels(), res);
+  });
+
   app.get('/api/category-feed', async (req, res) => {
     await sendWebResponse(
       await handleCategoryFeed(expressToWebRequest(req)),
@@ -142,9 +156,22 @@ async function startServer() {
     await sendWebResponse(await handleXtreamEpg(expressToWebRequest(req)), res);
   });
 
+  const httpServer = http.createServer(app);
+
   if (process.env.NODE_ENV !== 'production') {
+    app.get('/@vite/client', (_req, res) => {
+      res.status(200);
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(VITE_NO_HMR_CLIENT_MODULE);
+    });
+
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: false,
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -156,12 +183,14 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Third Tail server running on http://localhost:${PORT}`);
-    // Pre-warm all category feeds in the background so the first browser load gets instant channel numbers & languages
-    void Promise.allSettled(
-      ALL_DYNAMIC_FEED_KEYS.map((key) => loadCategoryFeed(key)),
-    );
+    // Pre-warm category feeds, global world catalog, and FAST 24/7 catalogs in the background
+    void Promise.allSettled([
+      ...ALL_DYNAMIC_FEED_KEYS.map((key) => loadCategoryFeed(key)),
+      loadWorldCatalog(),
+      loadFastCatalog(),
+    ]);
   });
 }
 

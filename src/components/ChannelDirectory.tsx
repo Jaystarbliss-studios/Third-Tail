@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ArrowUpDown,
+  ChevronDown,
   Globe2,
   Languages,
   LayoutGrid,
@@ -20,6 +21,7 @@ import type {
   FallbackSource,
   PlayerSourceMode,
   ProxyRelayKind,
+  WorldRegion,
 } from '../types/channel';
 import { DIRECTORY_CATEGORIES } from '../lib/channelFilters';
 import {
@@ -36,6 +38,7 @@ import {
   type CountryFilterBucket,
   type DynamicFeedKey,
 } from '../lib/iptvFeeds';
+import { WORLD_REGIONS, WORLD_REGION_LABELS } from '../lib/worldCatalog';
 
 export interface DetectedVpnRegionState {
   code: string | null;
@@ -54,6 +57,8 @@ interface ChannelDirectoryProps {
   activeChannelFallback?: FallbackSource;
   selectedCategory: DirectoryCategory;
   categoryCounts: Partial<Record<DirectoryCategory, number>>;
+  selectedRegion: WorldRegion;
+  regionCounts: Record<WorldRegion, number>;
   languageBuckets: LanguageFilterBucket[];
   selectedLanguage: string;
   countryBuckets: CountryGuideBucket[];
@@ -73,6 +78,7 @@ interface ChannelDirectoryProps {
   searchQuery: string;
   favoriteIds: Set<string>;
   onSelectCategory: (category: DirectoryCategory) => void;
+  onSelectRegion: (region: WorldRegion) => void;
   onSelectLanguage: (language: string) => void;
   onSelectCountry: (country: string) => void;
   onSortChange: (sortBy: ChannelSortOrder) => void;
@@ -89,16 +95,23 @@ interface ChannelDirectoryProps {
 }
 
 const VPN_CATEGORY_VALUE = '__VPN__';
+const DIRECTORY_PAGE_SIZE = 60;
 
 function ChannelAvatar({ channel }: { channel: Channel }) {
   const [imgFailed, setImgFailed] = useState(false);
 
-  const initials = channel.name
+  const words = channel.name
     .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((word) => word[0]?.toUpperCase() ?? '')
-    .join('');
+    .map((word) => word.replace(/[^a-zA-Z0-9]/g, ''))
+    .filter(Boolean);
+
+  const initials =
+    words.length > 0 && /^[A-Z0-9]{2,3}$/.test(words[0])
+      ? words[0]
+      : words
+          .slice(0, 2)
+          .map((word) => word[0]?.toUpperCase() ?? '')
+          .join('');
 
   if (channel.logoUrl && !imgFailed) {
     return (
@@ -134,6 +147,8 @@ export function ChannelDirectory({
   activeChannelFallback,
   selectedCategory,
   categoryCounts,
+  selectedRegion,
+  regionCounts,
   languageBuckets,
   selectedLanguage,
   countryBuckets,
@@ -153,6 +168,7 @@ export function ChannelDirectory({
   searchQuery,
   favoriteIds,
   onSelectCategory,
+  onSelectRegion,
   onSelectLanguage,
   onSelectCountry,
   onSortChange,
@@ -167,6 +183,24 @@ export function ChannelDirectory({
   onOpenImporter,
   onSwitchToDiscover,
 }: ChannelDirectoryProps) {
+  const [visibleCount, setVisibleCount] = useState<number>(DIRECTORY_PAGE_SIZE);
+
+  // Reset pagination whenever filters, region, category, sort, or search change
+  useEffect(() => {
+    setVisibleCount(DIRECTORY_PAGE_SIZE);
+  }, [
+    view,
+    selectedCategory,
+    selectedRegion,
+    selectedLanguage,
+    selectedCountry,
+    selectedVpnCountry,
+    vpnMode,
+    vpnCategory,
+    sortBy,
+    searchQuery,
+  ]);
+
   const activeFeedLabel = vpnMode
     ? IPTV_CATEGORY_FEEDS[vpnCategory].label
     : selectedCategory;
@@ -179,10 +213,14 @@ export function ChannelDirectory({
   const hasActiveFilters =
     vpnMode ||
     selectedCategory !== 'All Channels' ||
+    selectedRegion !== 'ALL' ||
     selectedLanguage !== 'ALL' ||
     selectedCountry !== 'ALL' ||
     selectedVpnCountry !== 'ALL' ||
     searchQuery.trim().length > 0;
+
+  const paginatedChannels = channels.slice(0, visibleCount);
+  const remainingCount = Math.max(0, channels.length - paginatedChannels.length);
 
   return (
     <section
@@ -207,7 +245,8 @@ export function ChannelDirectory({
               data-testid="directory-result-count"
               className="font-mono text-xs tabular-nums text-[#71717A]"
             >
-              {channels.length} {channels.length === 1 ? 'channel' : 'channels'}
+              {channels.length.toLocaleString()}{' '}
+              {channels.length === 1 ? 'channel' : 'channels'}
             </span>
             {isSyncingAllFeeds && (
               <span className="inline-flex items-center gap-1.5 text-xs text-[#A1A1AA]">
@@ -215,7 +254,7 @@ export function ChannelDirectory({
                   className="h-3.5 w-3.5 animate-spin text-[#D51D45]"
                   aria-hidden="true"
                 />
-                <span>Syncing full lineup...</span>
+                <span>Syncing global lineup...</span>
               </span>
             )}
           </div>
@@ -224,7 +263,7 @@ export function ChannelDirectory({
               ? 'Pinned channels saved locally in your browser'
               : vpnMode
                 ? 'Regional feeds marked with broadcaster geo-restrictions'
-                : 'Filter by category, broadcast language, or country — or search any 3-digit channel number'}
+                : 'Explore Nigeria, Africa, and worldwide live TV — filter by region, category, language, or dial any channel number'}
           </p>
         </div>
 
@@ -245,7 +284,7 @@ export function ChannelDirectory({
             placeholder={
               vpnMode
                 ? 'Search channel, language, or #851'
-                : 'Search name, language, or #301'
+                : 'Search TVC, STV, AIT, Nigeria, #139...'
             }
             className="w-full border-0 bg-transparent px-2 text-sm text-[#F4F4F5] placeholder:text-[#71717A] focus:outline-none"
           />
@@ -261,6 +300,45 @@ export function ChannelDirectory({
           )}
         </div>
       </div>
+
+      {/* Regional Navigation Tabs: Instant jump to Nigeria, Africa, Europe, Americas, Asia, Middle East, Oceania */}
+      {view === 'discover' && !vpnMode && (
+        <div
+          role="tablist"
+          aria-label="Browse by world region"
+          data-testid="directory-region-tabs"
+          className="flex flex-wrap items-center gap-x-5 gap-y-1 border-t border-[#292930] bg-[#0E0E14] px-3 pt-2.5 sm:px-4"
+        >
+          {WORLD_REGIONS.map((region) => {
+            const isSelected = selectedRegion === region;
+            const count = regionCounts[region] ?? 0;
+            return (
+              <button
+                key={region}
+                type="button"
+                role="tab"
+                aria-selected={isSelected}
+                data-testid={`region-tab-${region.toLowerCase().replace(/\s+/g, '-')}`}
+                onClick={() => onSelectRegion(region)}
+                className={`inline-flex items-baseline gap-1.5 border-b-2 pb-2.5 text-xs font-semibold transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D51D45] ${
+                  isSelected
+                    ? 'border-[#D51D45] text-[#F4F4F5]'
+                    : 'border-transparent text-[#A1A1AA] hover:text-[#F4F4F5]'
+                }`}
+              >
+                <span>{WORLD_REGION_LABELS[region]}</span>
+                <span
+                  className={`font-mono text-[10px] tabular-nums ${
+                    isSelected ? 'text-[#D51D45]' : 'text-[#71717A]'
+                  }`}
+                >
+                  {count.toLocaleString()}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {/* Unified Dropdown Filter Toolbar: Category, Language, Country, Sort (zero horizontal scroll / zero clipped tabs) */}
       <div
@@ -447,6 +525,12 @@ export function ChannelDirectory({
               <span className="font-medium text-[#F4F4F5]">
                 {vpnMode ? `Geo-Restricted · ${activeFeedLabel}` : selectedCategory}
               </span>
+              {!vpnMode && selectedRegion !== 'ALL' && (
+                <>
+                  {' '}
+                  · <span className="text-[#F4F4F5]">{WORLD_REGION_LABELS[selectedRegion]}</span>
+                </>
+              )}
               {selectedLanguage !== 'ALL' && (
                 <>
                   {' '}
@@ -471,6 +555,7 @@ export function ChannelDirectory({
               data-testid="directory-reset-filters"
               onClick={() => {
                 onSelectCategory('All Channels');
+                onSelectRegion('ALL');
                 onSelectLanguage('ALL');
                 onSelectCountry('ALL');
                 onSelectVpnCountry('ALL');
@@ -680,45 +765,46 @@ export function ChannelDirectory({
           )}
         </div>
       ) : (
-        <ul
-          data-testid="channel-directory-list"
-          className="mt-2 divide-y divide-[#292930]/80 border-b border-[#292930]"
-        >
-          {channels.map((channel) => {
-            const isActive = channel.id === activeChannelId;
-            const isFav = favoriteIds.has(channel.id);
-            const isHttpOnly = Boolean(
-              channel.streamUrl && channel.streamUrl.startsWith('http://'),
-            );
-            const epgNow = lookupEpgForChannel(epgPrograms, channel)?.now;
-            const originLabel = channel.originCountryName || channel.countryName;
-            const chNum = formatChannelNumber(channel.channelNumber);
-            const chLang = resolveChannelLanguage(channel);
+        <>
+          <ul
+            data-testid="channel-directory-list"
+            className="mt-2 divide-y divide-[#292930]/80 border-b border-[#292930]"
+          >
+            {paginatedChannels.map((channel) => {
+              const isActive = channel.id === activeChannelId;
+              const isFav = favoriteIds.has(channel.id);
+              const isHttpOnly = Boolean(
+                channel.streamUrl && channel.streamUrl.startsWith('http://'),
+              );
+              const epgNow = lookupEpgForChannel(epgPrograms, channel)?.now;
+              const originLabel = channel.originCountryName || channel.countryName;
+              const chNum = formatChannelNumber(channel.channelNumber);
+              const chLang = resolveChannelLanguage(channel);
 
-            return (
-              <li
-                key={channel.id}
-                className={`group flex items-center justify-between gap-3 py-3.5 transition-colors duration-200 sm:gap-6 sm:px-3 ${
-                  isActive
-                    ? 'bg-[#D51D45]/[0.08]'
-                    : 'hover:bg-[#17171E]/90'
-                }`}
-              >
-                <button
-                  type="button"
-                  onClick={() => onSelectChannel(channel)}
-                  className="flex min-w-0 flex-1 items-center gap-3 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D51D45] sm:gap-4"
+              return (
+                <li
+                  key={channel.id}
+                  className={`group flex items-center justify-between gap-3 py-3.5 transition-colors duration-200 sm:gap-6 sm:px-3 ${
+                    isActive
+                      ? 'bg-[#D51D45]/[0.08]'
+                      : 'hover:bg-[#17171E]/90'
+                  }`}
                 >
-                  <span
-                    data-testid={`channel-num-${chNum}`}
-                    className={`font-mono w-9 shrink-0 text-right text-xs font-semibold tabular-nums ${
-                      isActive
-                        ? 'text-[#D51D45]'
-                        : 'text-[#A1A1AA] group-hover:text-[#F4F4F5]'
-                    }`}
+                  <button
+                    type="button"
+                    onClick={() => onSelectChannel(channel)}
+                    className="flex min-w-0 flex-1 items-center gap-3 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D51D45] sm:gap-4"
                   >
-                    {chNum}
-                  </span>
+                    <span
+                      data-testid={`channel-num-${chNum}`}
+                      className={`font-mono w-12 shrink-0 text-right text-xs font-semibold tabular-nums ${
+                        isActive
+                          ? 'text-[#D51D45]'
+                          : 'text-[#A1A1AA] group-hover:text-[#F4F4F5]'
+                      }`}
+                    >
+                      {chNum}
+                    </span>
 
                   <ChannelAvatar channel={channel} />
 
@@ -818,7 +904,33 @@ export function ChannelDirectory({
               </li>
             );
           })}
-        </ul>
+          </ul>
+
+          {/* Fast Chunked Pagination Footer for Thousands of Channels */}
+          {channels.length > DIRECTORY_PAGE_SIZE && (
+            <div className="mt-6 flex flex-col items-center justify-between gap-3 sm:flex-row">
+              <p className="font-mono text-xs tabular-nums text-[#71717A]">
+                Showing {paginatedChannels.length.toLocaleString()} of{' '}
+                {channels.length.toLocaleString()} channels
+              </p>
+              {remainingCount > 0 && (
+                <button
+                  type="button"
+                  data-testid="directory-load-more"
+                  onClick={() =>
+                    setVisibleCount((prev) => prev + DIRECTORY_PAGE_SIZE)
+                  }
+                  className="inline-flex h-10 items-center gap-2 rounded-md border border-[#292930] bg-[#17171E] px-5 text-xs font-semibold text-[#F4F4F5] transition-colors duration-200 hover:border-[#D51D45] hover:bg-[#1B1B23] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D51D45]"
+                >
+                  <ChevronDown className="h-3.5 w-3.5 text-[#D51D45]" aria-hidden="true" />
+                  <span>
+                    Load {Math.min(DIRECTORY_PAGE_SIZE, remainingCount)} more channels
+                  </span>
+                </button>
+              )}
+            </div>
+          )}
+        </>
       )}
     </section>
   );

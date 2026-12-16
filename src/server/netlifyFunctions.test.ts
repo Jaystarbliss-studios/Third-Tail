@@ -8,6 +8,8 @@ import hlsProxyFn from '../../netlify/functions/hls-proxy';
 import parseM3uFn from '../../netlify/functions/parse-m3u';
 import xtreamFn from '../../netlify/functions/xtream';
 import xtreamEpgFn from '../../netlify/functions/xtream-epg';
+import worldChannelsFn from '../../netlify/functions/world-channels';
+import fastChannelsFn from '../../netlify/functions/fast-channels';
 import {
   isSameOriginOrLocalWebRequest,
   resetApiHandlerCachesForTests,
@@ -131,6 +133,46 @@ test('Netlify all-channels returns unified multi-category JSON payload', async (
   assert.ok(body.feeds.animation && body.feeds.animation.channels.length > 0);
   assert.ok(body.feeds.sports && body.feeds.sports.channels.length > 0);
   assert.ok(body.totalGlobal > 50);
+});
+
+test('Netlify world-channels serves thousands of global, African, and Nigerian channels safely under 6 MB limit', async () => {
+  const res = await worldChannelsFn();
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('cdn-cache-control') || '', /max-age=3600/);
+  const rawText = await res.text();
+  assert.ok(
+    rawText.length < 4.5 * 1024 * 1024,
+    `Expected compact world catalog payload < 4.5 MB, got ${(rawText.length / 1024 / 1024).toFixed(2)} MB`,
+  );
+  const body = JSON.parse(rawText) as {
+    count: number;
+    nigeriaCount: number;
+    africaCount: number;
+    countryCount: number;
+    rows: unknown[];
+  };
+  assert.ok(body.count >= 2000, `Expected >= 2000 global channels, got ${body.count}`);
+  assert.ok(body.nigeriaCount >= 20, `Expected >= 20 Nigerian channels, got ${body.nigeriaCount}`);
+  assert.ok(body.africaCount >= 150, `Expected >= 150 African channels, got ${body.africaCount}`);
+  assert.ok(body.countryCount >= 80, `Expected >= 80 countries, got ${body.countryCount}`);
+});
+
+test('Netlify fast-channels serves thousands of 24/7 FAST channels (Pluto, Samsung, Roku, Tubi, Free-TV) safely under 6 MB limit', async () => {
+  const res = await fastChannelsFn();
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('cdn-cache-control') || '', /max-age=3600/);
+  const rawText = await res.text();
+  assert.ok(
+    rawText.length < 4.5 * 1024 * 1024,
+    `Expected compact FAST catalog payload < 4.5 MB, got ${(rawText.length / 1024 / 1024).toFixed(2)} MB`,
+  );
+  const body = JSON.parse(rawText) as {
+    count: number;
+    countryCount: number;
+    rows: unknown[];
+  };
+  assert.ok(body.count >= 2500, `Expected >= 2500 FAST channels, got ${body.count}`);
+  assert.ok(body.countryCount >= 10, `Expected >= 10 countries in FAST catalog, got ${body.countryCount}`);
 });
 
 test('Netlify epg, parse-m3u, xtream, and xtream-epg validate inputs and reject SSRF targets', async () => {

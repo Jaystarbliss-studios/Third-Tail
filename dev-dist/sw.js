@@ -78,7 +78,7 @@ define(['./workbox-25ee6505'], (function (workbox) { 'use strict';
    */
   workbox.precacheAndRoute([{
     "url": "index.html",
-    "revision": "0.or185ifjnmo"
+    "revision": "0.72i1l4u0gl8"
   }], {});
   workbox.cleanupOutdatedCaches();
   workbox.registerRoute(new workbox.NavigationRoute(workbox.createHandlerBoundToURL("index.html"), {
@@ -86,7 +86,7 @@ define(['./workbox-25ee6505'], (function (workbox) { 'use strict';
     denylist: [/^\/api\//, /^\/\.netlify\//]
   }));
   workbox.registerRoute(/\/api\/hls-proxy/i, new workbox.NetworkOnly(), 'GET');
-  workbox.registerRoute(/\/api\/(all-channels|category-feed|epg)/i, new workbox.NetworkFirst({
+  workbox.registerRoute(/\/api\/(all-channels|world-channels|category-feed|epg)/i, new workbox.NetworkFirst({
     "cacheName": "thirdtail-api-cache",
     "networkTimeoutSeconds": 6,
     plugins: [new workbox.ExpirationPlugin({

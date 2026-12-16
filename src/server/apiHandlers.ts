@@ -13,16 +13,39 @@ import {
   type DynamicFeedKey,
 } from '../lib/iptvFeeds';
 import { parseXmltvNowAndNext, parseXtreamShortEpg } from '../lib/epgParser';
-import { isHlsManifestResponse, rewriteHlsManifest } from '../lib/hlsRewrite';
+import {
+  isHlsManifestResponse,
+  looksLikeHlsManifestText,
+  rewriteHlsManifest,
+} from '../lib/hlsRewrite';
 import { isPrivateOrReservedIp, validatePublicHttpUrl } from '../lib/urlSecurity';
+import {
+  AFRICA_REGION_M3U_URL,
+  NIGERIA_COUNTRY_M3U_URL,
+  WORLD_INDEX_M3U_URL,
+  curateWorldCatalog,
+  serializeWorldCatalog,
+  type CompactWorldCatalogPayload,
+} from '../lib/worldCatalog';
+import {
+  FREE_TV_GLOBAL_M3U_URL,
+  PLUTO_GLOBAL_M3U_URL,
+  ROKU_GLOBAL_M3U_URL,
+  SAMSUNG_GLOBAL_M3U_URL,
+  TUBI_GLOBAL_M3U_URL,
+  curateFastCatalog,
+  serializeFastCatalog,
+} from '../lib/fastCatalog';
 import type { Channel, EpgEntry, EpgProgramMap } from '../types/channel';
 
 const MAX_PLAYLIST_BYTES = 5 * 1024 * 1024; // 5 MB M3U/XMLTV text cap
+const MAX_WORLD_INDEX_BYTES = 8 * 1024 * 1024; // 8 MB cap for global iptv-org index.m3u
 const MAX_JSON_BODY_BYTES = 64 * 1024; // 64 KB JSON POST cap
 const MAX_HLS_MANIFEST_BYTES = 2 * 1024 * 1024; // 2 MB HLS .m3u8 manifest cap
 const MAX_HLS_URL_LENGTH = 8192; // Supports JWT-signed FAST TV variant URLs (e.g. Pluto TV)
 const DEFAULT_FETCH_TIMEOUT_MS = 8_500;
 const BULK_FEED_FETCH_TIMEOUT_MS = 6_500; // Keeps /api/all-channels safely inside Netlify's 10s limit
+const WORLD_FETCH_TIMEOUT_MS = 8_000; // Keeps /api/world-channels safely inside Netlify's 10s limit
 const MAX_REDIRECTS = 3;
 const MAX_HLS_REDIRECTS = 5;
 const CATEGORY_CACHE_TTL_MS = 3600 * 1000; // 1 hour cache
@@ -48,8 +71,17 @@ interface CachedEpgFeed {
   fetchedAt: number;
 }
 
+interface CachedWorldCatalog {
+  payload: CompactWorldCatalogPayload;
+  fetchedAt: number;
+}
+
 const categoryFeedCache = new Map<DynamicFeedKey, CachedCategoryFeed>();
 const inFlightFeedLoads = new Map<DynamicFeedKey, Promise<CachedCategoryFeed>>();
+let worldCatalogCache: CachedWorldCatalog | null = null;
+let inFlightWorldLoad: Promise<CachedWorldCatalog> | null = null;
+let fastCatalogCache: CachedWorldCatalog | null = null;
+let inFlightFastLoad: Promise<CachedWorldCatalog> | null = null;
 let epgXmlCache: CachedEpgFeed | null = null;
 
 function getHlsProxyTimeoutMs(): number {
@@ -129,6 +161,7 @@ export async function assertSafeOutboundUrl(rawUrl: string): Promise<URL> {
 async function safeFetchText(
   rawUrl: string,
   timeoutMs: number = DEFAULT_FETCH_TIMEOUT_MS,
+  maxBytes: number = MAX_PLAYLIST_BYTES,
 ): Promise<{ text: string; finalUrl: string }> {
   let currentUrl = await assertSafeOutboundUrl(rawUrl);
 
@@ -183,8 +216,8 @@ async function safeFetchText(
     }
 
     const contentLength = Number(response.headers.get('content-length') || 0);
-    if (contentLength > MAX_PLAYLIST_BYTES) {
-      throw new Error('Playlist file exceeds the 5 MB limit.');
+    if (contentLength > maxBytes) {
+      throw new Error('Playlist file exceeds the size limit.');
     }
 
     const reader = response.body?.getReader();
@@ -200,9 +233,9 @@ async function safeFetchText(
       if (done) break;
       if (value) {
         totalBytes += value.byteLength;
-        if (totalBytes > MAX_PLAYLIST_BYTES) {
+        if (totalBytes > maxBytes) {
           await reader.cancel();
-          throw new Error('Playlist file exceeds the 5 MB limit.');
+          throw new Error('Playlist file exceeds the size limit.');
         }
         chunks.push(value);
       }
@@ -276,6 +309,63 @@ export function isSameOriginOrLocalWebRequest(req: Request): boolean {
     return checkHeaderUrl(refererHeader);
   }
   return true;
+}
+
+function normalizeIpCandidate(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  let cleaned = raw.trim().replace(/^"+|"+$/g, '');
+  if (!cleaned) return null;
+  // Strip IPv6 bracketed port `[2001:db8::1]:443` or IPv4 port `1.2.3.4:54321`
+  const bracketedV6 = cleaned.match(/^\[([^\]]+)\](?::\d+)?$/);
+  if (bracketedV6) {
+    cleaned = bracketedV6[1];
+  } else if (/^\d{1,3}(?:\.\d{1,3}){3}:\d+$/.test(cleaned)) {
+    cleaned = cleaned.replace(/:\d+$/, '');
+  }
+  if (cleaned.toLowerCase().startsWith('::ffff:')) {
+    cleaned = cleaned.slice('::ffff:'.length);
+  }
+  // Reject non-IP strings (hostnames, control chars, headers)
+  const isIpv4 = /^\d{1,3}(?:\.\d{1,3}){3}$/.test(cleaned);
+  const isIpv6 = cleaned.includes(':') && /^[0-9a-f:]+$/i.test(cleaned);
+  if (!isIpv4 && !isIpv6) return null;
+  return cleaned;
+}
+
+/**
+ * Extracts the viewer's real public IP (including their active VPN exit IP) from
+ * trusted edge/proxy headers so geo-aware FAST endpoints (Pluto TV, Samsung TV Plus)
+ * evaluate the viewer's actual region instead of the hosting server's datacenter IP.
+ */
+export function extractPublicClientIp(
+  req: Request,
+  fallbackClientIp?: string,
+): string | null {
+  const candidates: string[] = [];
+  const pushSingle = (val: string | null | undefined) => {
+    if (val && val.trim()) candidates.push(val.trim());
+  };
+
+  pushSingle(req.headers.get('x-nf-client-connection-ip'));
+  pushSingle(req.headers.get('cf-connecting-ip'));
+  pushSingle(req.headers.get('true-client-ip'));
+  pushSingle(req.headers.get('x-real-ip'));
+
+  const xff = req.headers.get('x-forwarded-for');
+  if (xff) {
+    for (const part of xff.split(',')) {
+      pushSingle(part);
+    }
+  }
+  pushSingle(fallbackClientIp);
+
+  for (const raw of candidates) {
+    const ip = normalizeIpCandidate(raw);
+    if (ip && !isPrivateOrReservedIp(ip)) {
+      return ip;
+    }
+  }
+  return null;
 }
 
 function checkHlsRateLimitWeb(
@@ -571,6 +661,20 @@ export async function handleHlsProxy(
   if (rangeHeader && rangeHeader.trim()) {
     upstreamHeaders.set('Range', rangeHeader.trim());
   }
+  // Forward the viewer's validated public VPN/client IP and language upstream so
+  // region-aware FAST redirectors (e.g. Samsung TV Plus, Pluto TV) resolve for the viewer's VPN country.
+  const viewerPublicIp = extractPublicClientIp(req, options.clientIp);
+  if (viewerPublicIp) {
+    upstreamHeaders.set('X-Forwarded-For', viewerPublicIp);
+    upstreamHeaders.set('X-Real-IP', viewerPublicIp);
+  }
+  const acceptLang = (req.headers.get('accept-language') || '')
+    .replace(/[\r\n\0-\x1f\x7f]/g, '')
+    .trim()
+    .slice(0, 64);
+  if (acceptLang) {
+    upstreamHeaders.set('Accept-Language', acceptLang);
+  }
 
   let fetched: { response: Response; finalUrl: URL };
   try {
@@ -615,9 +719,18 @@ export async function handleHlsProxy(
     );
   }
 
+  const lowerCt = contentType.toLowerCase();
+  const declaredLen = Number(upstreamResponse.headers.get('content-length') || 0);
+  const maybeGenericManifest =
+    method === 'GET' &&
+    (!lowerCt || lowerCt.startsWith('text/plain')) &&
+    declaredLen <= MAX_HLS_MANIFEST_BYTES;
+
   // Rewrite .m3u8 HLS manifests relative to finalUrl so all sub-playlists, keys, and segments stay CORS-safe
-  if (method === 'GET' && isHlsManifestResponse(finalUrl, contentType)) {
-    const declaredLen = Number(upstreamResponse.headers.get('content-length') || 0);
+  if (
+    method === 'GET' &&
+    (isHlsManifestResponse(finalUrl, contentType) || maybeGenericManifest)
+  ) {
     if (declaredLen > MAX_HLS_MANIFEST_BYTES) {
       return jsonResponse(
         { error: 'Upstream HLS manifest exceeds size limit.' },
@@ -636,19 +749,32 @@ export async function handleHlsProxy(
         );
       }
 
-      const rewritten = rewriteHlsManifest(
-        rawText,
-        finalUrl,
-        '/api/hls-proxy',
-        safeReferer,
-        safeUserAgent || null,
-      );
-      return new Response(rewritten, {
+      if (
+        isHlsManifestResponse(finalUrl, contentType) ||
+        looksLikeHlsManifestText(rawText)
+      ) {
+        const rewritten = rewriteHlsManifest(
+          rawText,
+          finalUrl,
+          '/api/hls-proxy',
+          safeReferer,
+          safeUserAgent || null,
+        );
+        return new Response(rewritten, {
+          status: upstreamResponse.status,
+          headers: {
+            ...corsHeaders,
+            'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8',
+            'Cache-Control': 'no-store',
+          },
+        });
+      }
+
+      return new Response(rawText, {
         status: upstreamResponse.status,
         headers: {
           ...corsHeaders,
-          'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8',
-          'Cache-Control': 'no-store',
+          ...(contentType ? { 'Content-Type': contentType } : {}),
         },
       });
     } catch {
@@ -766,6 +892,213 @@ export async function handleAllChannels(): Promise<Response> {
       'CDN-Cache-Control': cacheHeader,
     },
   );
+}
+
+/**
+ * Loads and caches the full global + African + Nigerian live TV catalog (thousands of channels)
+ * in a compact tuple payload safely under Netlify's 6 MB function limit.
+ */
+export async function loadWorldCatalog(
+  options: { timeoutMs?: number } = {},
+): Promise<{ catalog: CachedWorldCatalog; cached: boolean }> {
+  const now = Date.now();
+  if (
+    worldCatalogCache &&
+    now - worldCatalogCache.fetchedAt < CATEGORY_CACHE_TTL_MS
+  ) {
+    return { catalog: worldCatalogCache, cached: true };
+  }
+
+  let promise = inFlightWorldLoad;
+  if (!promise) {
+    const timeoutMs = options.timeoutMs ?? WORLD_FETCH_TIMEOUT_MS;
+    promise = (async () => {
+      const [worldRes, ngRes, afrRes] = await Promise.allSettled([
+        safeFetchText(WORLD_INDEX_M3U_URL, timeoutMs, MAX_WORLD_INDEX_BYTES),
+        safeFetchText(NIGERIA_COUNTRY_M3U_URL, timeoutMs, MAX_PLAYLIST_BYTES),
+        safeFetchText(AFRICA_REGION_M3U_URL, timeoutMs, MAX_PLAYLIST_BYTES),
+      ]);
+
+      const worldM3uText =
+        worldRes.status === 'fulfilled' ? worldRes.value.text : '';
+      const nigeriaM3uText =
+        ngRes.status === 'fulfilled' ? ngRes.value.text : '';
+      const africaM3uText =
+        afrRes.status === 'fulfilled' ? afrRes.value.text : '';
+
+      if (!worldM3uText && !nigeriaM3uText && !africaM3uText) {
+        throw new Error('Unable to fetch global IPTV directory.');
+      }
+
+      const curated = curateWorldCatalog({
+        worldM3uText,
+        nigeriaM3uText,
+        africaM3uText,
+      });
+      const fetchedAt = Date.now();
+      const payload = serializeWorldCatalog(
+        curated,
+        new Date(fetchedAt).toISOString(),
+      );
+      const next: CachedWorldCatalog = { payload, fetchedAt };
+      worldCatalogCache = next;
+      return next;
+    })();
+
+    inFlightWorldLoad = promise;
+    promise.finally(() => {
+      if (inFlightWorldLoad === promise) {
+        inFlightWorldLoad = null;
+      }
+    });
+  }
+
+  const catalog = await promise;
+  return { catalog, cached: false };
+}
+
+/**
+ * GET /api/world-channels
+ * Serves thousands of Nigerian, African, and global live HLS channels in a compact payload.
+ */
+export async function handleWorldChannels(): Promise<Response> {
+  try {
+    const { catalog, cached } = await loadWorldCatalog();
+    const cacheHeader = 'public, max-age=3600, stale-while-revalidate=600';
+    return jsonResponse(
+      {
+        ...catalog.payload,
+        cached,
+      },
+      200,
+      {
+        'Cache-Control': cacheHeader,
+        'CDN-Cache-Control': cacheHeader,
+      },
+    );
+  } catch (err) {
+    const message =
+      err instanceof Error
+        ? err.message
+        : 'Unable to fetch global channel directory.';
+    return jsonResponse(
+      { error: message },
+      502,
+      { 'Cache-Control': 'no-store' },
+    );
+  }
+}
+
+/**
+ * Loads and caches thousands of 24/7 FAST & themed channels (Pluto TV Global,
+ * Samsung TV Plus Global, Roku Channel, Tubi Live, and Free-TV/IPTV) in a compact
+ * tuple payload safely under Netlify's 6 MB function limit.
+ */
+export async function loadFastCatalog(
+  options: { timeoutMs?: number } = {},
+): Promise<{ catalog: CachedWorldCatalog; cached: boolean }> {
+  const now = Date.now();
+  if (
+    fastCatalogCache &&
+    now - fastCatalogCache.fetchedAt < CATEGORY_CACHE_TTL_MS
+  ) {
+    return { catalog: fastCatalogCache, cached: true };
+  }
+
+  let promise = inFlightFastLoad;
+  if (!promise) {
+    const timeoutMs = options.timeoutMs ?? 7_500;
+    promise = (async () => {
+      const [plutoRes, samsungRes, rokuRes, tubiRes, freeTvRes] =
+        await Promise.allSettled([
+          safeFetchText(PLUTO_GLOBAL_M3U_URL, timeoutMs, MAX_PLAYLIST_BYTES),
+          safeFetchText(SAMSUNG_GLOBAL_M3U_URL, timeoutMs, MAX_PLAYLIST_BYTES),
+          safeFetchText(ROKU_GLOBAL_M3U_URL, timeoutMs, MAX_PLAYLIST_BYTES),
+          safeFetchText(TUBI_GLOBAL_M3U_URL, timeoutMs, MAX_PLAYLIST_BYTES),
+          safeFetchText(FREE_TV_GLOBAL_M3U_URL, timeoutMs, MAX_PLAYLIST_BYTES),
+        ]);
+
+      const plutoM3uText =
+        plutoRes.status === 'fulfilled' ? plutoRes.value.text : '';
+      const samsungM3uText =
+        samsungRes.status === 'fulfilled' ? samsungRes.value.text : '';
+      const rokuM3uText =
+        rokuRes.status === 'fulfilled' ? rokuRes.value.text : '';
+      const tubiM3uText =
+        tubiRes.status === 'fulfilled' ? tubiRes.value.text : '';
+      const freeTvM3uText =
+        freeTvRes.status === 'fulfilled' ? freeTvRes.value.text : '';
+
+      if (
+        !plutoM3uText &&
+        !samsungM3uText &&
+        !rokuM3uText &&
+        !tubiM3uText &&
+        !freeTvM3uText
+      ) {
+        throw new Error('Unable to fetch FAST 24/7 channel catalogs.');
+      }
+
+      const curated = curateFastCatalog({
+        plutoM3uText,
+        samsungM3uText,
+        rokuM3uText,
+        tubiM3uText,
+        freeTvM3uText,
+        maxChannels: 7500,
+      });
+      const fetchedAt = Date.now();
+      const payload = serializeFastCatalog(
+        curated,
+        new Date(fetchedAt).toISOString(),
+      );
+      const next: CachedWorldCatalog = { payload, fetchedAt };
+      fastCatalogCache = next;
+      return next;
+    })();
+
+    inFlightFastLoad = promise;
+    promise.finally(() => {
+      if (inFlightFastLoad === promise) {
+        inFlightFastLoad = null;
+      }
+    });
+  }
+
+  const catalog = await promise;
+  return { catalog, cached: false };
+}
+
+/**
+ * GET /api/fast-channels
+ * Serves thousands of 24/7 themed FAST channels (Pluto TV, Samsung TV Plus, Roku, Tubi, Free-TV).
+ */
+export async function handleFastChannels(): Promise<Response> {
+  try {
+    const { catalog, cached } = await loadFastCatalog();
+    const cacheHeader = 'public, max-age=3600, stale-while-revalidate=600';
+    return jsonResponse(
+      {
+        ...catalog.payload,
+        cached,
+      },
+      200,
+      {
+        'Cache-Control': cacheHeader,
+        'CDN-Cache-Control': cacheHeader,
+      },
+    );
+  } catch (err) {
+    const message =
+      err instanceof Error
+        ? err.message
+        : 'Unable to fetch FAST channel directory.';
+    return jsonResponse(
+      { error: message },
+      502,
+      { 'Cache-Control': 'no-store' },
+    );
+  }
 }
 
 /**
@@ -1155,5 +1488,9 @@ export function resetApiHandlerCachesForTests(): void {
   verifiedPublicHostCache.clear();
   categoryFeedCache.clear();
   inFlightFeedLoads.clear();
+  worldCatalogCache = null;
+  inFlightWorldLoad = null;
+  fastCatalogCache = null;
+  inFlightFastLoad = null;
   epgXmlCache = null;
 }

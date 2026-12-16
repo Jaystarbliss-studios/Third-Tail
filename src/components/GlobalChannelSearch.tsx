@@ -28,7 +28,7 @@ export function GlobalChannelSearch({
   channels,
   activeChannelId,
   onSelectChannel,
-  placeholder = 'Search channel name, #101, language...',
+  placeholder = 'Search Superman, Avengers, TVC, #151...',
   inputId = 'global-channel-search',
   testIdPrefix = 'top-nav-search',
   className = '',
@@ -180,7 +180,7 @@ export function GlobalChannelSearch({
                   }`}
                 >
                   <div className="flex min-w-0 items-center gap-2.5">
-                    <span className="font-mono w-8 shrink-0 text-xs font-semibold tabular-nums text-[#D51D45]">
+                    <span className="font-mono w-12 shrink-0 text-xs font-semibold tabular-nums text-[#D51D45]">
                       {numLabel}
                     </span>
                     <div className="min-w-0">

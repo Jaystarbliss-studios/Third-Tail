@@ -14,6 +14,7 @@ import type {
   EpgProgramMap,
   PlayerSourceMode,
   ProxyRelayKind,
+  WorldRegion,
   XtreamMemorySession,
 } from '../types/channel';
 import {
@@ -34,6 +35,8 @@ interface WatchPageProps {
   sidebarChannels: Channel[];
   sidebarScope: SidebarGuideScope;
   sidebarScopeCounts?: Partial<Record<SidebarGuideScope, number>>;
+  sidebarRegion: WorldRegion;
+  sidebarRegionCounts?: Record<WorldRegion, number>;
   sidebarLanguage: string;
   sidebarCountry: string;
   sidebarSearch: string;
@@ -63,6 +66,7 @@ interface WatchPageProps {
   onToggleFavorite: (channelId: string) => void;
   onSourceModeChange: (mode: PlayerSourceMode) => void;
   onSelectSidebarScope: (scope: SidebarGuideScope) => void;
+  onSelectSidebarRegion: (region: WorldRegion) => void;
   onSelectSidebarLanguage: (lang: string) => void;
   onSelectSidebarCountry: (country: string) => void;
   onSidebarSearchChange: (q: string) => void;
@@ -84,6 +88,8 @@ export function WatchPage({
   sidebarChannels,
   sidebarScope,
   sidebarScopeCounts,
+  sidebarRegion,
+  sidebarRegionCounts,
   sidebarLanguage,
   sidebarCountry,
   sidebarSearch,
@@ -111,6 +117,7 @@ export function WatchPage({
   onToggleFavorite,
   onSourceModeChange,
   onSelectSidebarScope,
+  onSelectSidebarRegion,
   onSelectSidebarLanguage,
   onSelectSidebarCountry,
   onSidebarSearchChange,
@@ -322,6 +329,8 @@ export function WatchPage({
           channels={sidebarChannels}
           scope={sidebarScope}
           scopeCounts={sidebarScopeCounts}
+          selectedRegion={sidebarRegion}
+          regionCounts={sidebarRegionCounts}
           selectedLanguage={sidebarLanguage}
           selectedCountry={sidebarCountry}
           searchQuery={sidebarSearch}
@@ -334,6 +343,7 @@ export function WatchPage({
           error={sidebarError}
           onClose={() => setSidebarOpen(false)}
           onSelectScope={onSelectSidebarScope}
+          onSelectRegion={onSelectSidebarRegion}
           onSelectLanguage={onSelectSidebarLanguage}
           onSelectCountry={onSelectSidebarCountry}
           onSearchChange={onSidebarSearchChange}

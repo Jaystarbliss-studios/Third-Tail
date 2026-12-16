@@ -1,5 +1,7 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
+  ChevronDown,
+  Compass,
   Globe2,
   Languages,
   LayoutGrid,
@@ -10,7 +12,12 @@ import {
   Star,
   X,
 } from 'lucide-react';
-import type { Channel, DirectoryCategory, EpgProgramMap } from '../types/channel';
+import type {
+  Channel,
+  DirectoryCategory,
+  EpgProgramMap,
+  WorldRegion,
+} from '../types/channel';
 import {
   formatChannelNumber,
   resolveChannelCountry,
@@ -19,8 +26,11 @@ import {
   type LanguageFilterBucket,
 } from '../lib/channelGuide';
 import { lookupEpgForChannel } from '../lib/epgParser';
+import { WORLD_REGIONS, WORLD_REGION_LABELS } from '../lib/worldCatalog';
 
 export type SidebarGuideScope = DirectoryCategory | 'Favorites' | 'Geo-Restricted';
+
+const SIDEBAR_PAGE_SIZE = 50;
 
 const SIDEBAR_SCOPES: SidebarGuideScope[] = [
   'All Channels',
@@ -34,6 +44,7 @@ const SIDEBAR_SCOPES: SidebarGuideScope[] = [
   'Kids',
   'Animation',
   'Music',
+  'General',
   'Custom',
   'Geo-Restricted',
 ];
@@ -44,6 +55,8 @@ interface WatchSidebarProps {
   channels: Channel[];
   scope: SidebarGuideScope;
   scopeCounts?: Partial<Record<SidebarGuideScope, number>>;
+  selectedRegion: WorldRegion;
+  regionCounts?: Record<WorldRegion, number>;
   selectedLanguage: string;
   selectedCountry: string;
   searchQuery: string;
@@ -56,6 +69,7 @@ interface WatchSidebarProps {
   error: string | null;
   onClose: () => void;
   onSelectScope: (scope: SidebarGuideScope) => void;
+  onSelectRegion: (region: WorldRegion) => void;
   onSelectLanguage: (lang: string) => void;
   onSelectCountry: (country: string) => void;
   onSearchChange: (q: string) => void;
@@ -76,6 +90,8 @@ export function WatchSidebar({
   channels,
   scope,
   scopeCounts = {},
+  selectedRegion,
+  regionCounts,
   selectedLanguage,
   selectedCountry,
   searchQuery,
@@ -88,6 +104,7 @@ export function WatchSidebar({
   error,
   onClose,
   onSelectScope,
+  onSelectRegion,
   onSelectLanguage,
   onSelectCountry,
   onSearchChange,
@@ -95,8 +112,15 @@ export function WatchSidebar({
   onToggleFavorite,
   onRetry,
 }: WatchSidebarProps) {
+  const [visibleCount, setVisibleCount] = useState<number>(SIDEBAR_PAGE_SIZE);
+
+  useEffect(() => {
+    setVisibleCount(SIDEBAR_PAGE_SIZE);
+  }, [scope, selectedRegion, selectedLanguage, selectedCountry, searchQuery]);
+
   const hasActiveFilters =
     scope !== 'All Channels' ||
+    selectedRegion !== 'ALL' ||
     selectedLanguage !== 'ALL' ||
     selectedCountry !== 'ALL' ||
     searchQuery.trim().length > 0;
@@ -105,6 +129,9 @@ export function WatchSidebar({
   const countryOptions = useMemo(() => countryBuckets, [countryBuckets]);
 
   if (!isOpen) return null;
+
+  const paginatedChannels = channels.slice(0, visibleCount);
+  const remainingCount = Math.max(0, channels.length - paginatedChannels.length);
 
   const sidebarBody = (
     <aside
@@ -119,7 +146,7 @@ export function WatchSidebar({
             Channel Guide
           </h2>
           <span className="font-mono text-[11px] tabular-nums text-[#71717A]">
-            {channels.length}
+            {channels.length.toLocaleString()}
           </span>
           {isSyncingAll && (
             <Loader2
@@ -170,35 +197,71 @@ export function WatchSidebar({
           )}
         </div>
 
-        {/* Category Dropdown Picker (replaces clipped horizontal strip) */}
-        <div className="relative flex h-9 items-center rounded-md border border-[#292930] bg-[#17171E] px-2.5 transition-colors focus-within:border-[#D51D45]">
-          <LayoutGrid
-            className="pointer-events-none mr-2 h-3.5 w-3.5 shrink-0 text-[#D51D45]"
-            aria-hidden="true"
-          />
-          <label htmlFor="sidebar-category-select" className="sr-only">
-            Filter by category
-          </label>
-          <select
-            id="sidebar-category-select"
-            data-testid="sidebar-category-select"
-            value={scope}
-            onChange={(e) => onSelectScope(e.target.value as SidebarGuideScope)}
-            className="h-full w-full min-w-0 cursor-pointer bg-transparent text-xs font-medium text-[#F4F4F5] focus:outline-none"
-          >
-            {SIDEBAR_SCOPES.map((item) => {
-              const count = scopeCounts[item];
-              return (
-                <option
-                  key={item}
-                  value={item}
-                  className="bg-[#101014] text-[#F4F4F5]"
-                >
-                  {typeof count === 'number' ? `${item} (${count})` : item}
-                </option>
-              );
-            })}
-          </select>
+        {/* Category & Region Dropdown Pickers */}
+        <div className="grid grid-cols-2 gap-2">
+          <div className="relative flex h-9 items-center rounded-md border border-[#292930] bg-[#17171E] px-2 transition-colors focus-within:border-[#D51D45]">
+            <LayoutGrid
+              className="pointer-events-none mr-1.5 h-3.5 w-3.5 shrink-0 text-[#D51D45]"
+              aria-hidden="true"
+            />
+            <label htmlFor="sidebar-category-select" className="sr-only">
+              Filter by category
+            </label>
+            <select
+              id="sidebar-category-select"
+              data-testid="sidebar-category-select"
+              value={scope}
+              onChange={(e) => onSelectScope(e.target.value as SidebarGuideScope)}
+              className="h-full w-full min-w-0 cursor-pointer bg-transparent text-[11px] font-medium text-[#F4F4F5] focus:outline-none"
+            >
+              {SIDEBAR_SCOPES.map((item) => {
+                const count = scopeCounts[item];
+                return (
+                  <option
+                    key={item}
+                    value={item}
+                    className="bg-[#101014] text-[#F4F4F5]"
+                  >
+                    {typeof count === 'number'
+                      ? `${item} (${count.toLocaleString()})`
+                      : item}
+                  </option>
+                );
+              })}
+            </select>
+          </div>
+
+          <div className="relative flex h-9 items-center rounded-md border border-[#292930] bg-[#17171E] px-2 transition-colors focus-within:border-[#D51D45]">
+            <Compass
+              className="pointer-events-none mr-1.5 h-3.5 w-3.5 shrink-0 text-[#D51D45]"
+              aria-hidden="true"
+            />
+            <label htmlFor="sidebar-region-select" className="sr-only">
+              Filter by world region
+            </label>
+            <select
+              id="sidebar-region-select"
+              data-testid="sidebar-region-select"
+              value={selectedRegion}
+              onChange={(e) => onSelectRegion(e.target.value as WorldRegion)}
+              className="h-full w-full min-w-0 cursor-pointer bg-transparent text-[11px] font-medium text-[#F4F4F5] focus:outline-none"
+            >
+              {WORLD_REGIONS.map((region) => {
+                const count = regionCounts?.[region];
+                return (
+                  <option
+                    key={region}
+                    value={region}
+                    className="bg-[#101014] text-[#F4F4F5]"
+                  >
+                    {typeof count === 'number'
+                      ? `${WORLD_REGION_LABELS[region]} (${count.toLocaleString()})`
+                      : WORLD_REGION_LABELS[region]}
+                  </option>
+                );
+              })}
+            </select>
+          </div>
         </div>
 
         {/* Language & Country Dropdown Pickers */}
@@ -267,13 +330,14 @@ export function WatchSidebar({
         {hasActiveFilters && (
           <div className="flex items-center justify-between pt-0.5 text-[11px] text-[#71717A]">
             <span>
-              Showing {channels.length}{' '}
+              Showing {channels.length.toLocaleString()}{' '}
               {channels.length === 1 ? 'channel' : 'channels'}
             </span>
             <button
               type="button"
               onClick={() => {
                 onSelectScope('All Channels');
+                onSelectRegion('ALL');
                 onSelectLanguage('ALL');
                 onSelectCountry('ALL');
                 onSearchChange('');
@@ -317,40 +381,41 @@ export function WatchSidebar({
             </p>
           </div>
         ) : (
-          <ul
-            data-testid="sidebar-channel-list"
-            className="divide-y divide-[#292930]/70"
-          >
-            {channels.map((ch) => {
-              const isActive = ch.id === activeChannelId;
-              const isFav = favoriteIds.has(ch.id);
-              const numLabel = formatChannelNumber(ch.channelNumber);
-              const lang = resolveChannelLanguage(ch);
-              const country = resolveChannelCountry(ch);
-              const epg = lookupEpgForChannel(epgPrograms, ch);
+          <>
+            <ul
+              data-testid="sidebar-channel-list"
+              className="divide-y divide-[#292930]/70"
+            >
+              {paginatedChannels.map((ch) => {
+                const isActive = ch.id === activeChannelId;
+                const isFav = favoriteIds.has(ch.id);
+                const numLabel = formatChannelNumber(ch.channelNumber);
+                const lang = resolveChannelLanguage(ch);
+                const country = resolveChannelCountry(ch);
+                const epg = lookupEpgForChannel(epgPrograms, ch);
 
-              return (
-                <li
-                  key={ch.id}
-                  className={`flex items-center gap-1.5 px-3 transition-colors ${
-                    isActive
-                      ? 'bg-[#D51D45]/14'
-                      : 'hover:bg-[#17171E]/85'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => onSelectChannel(ch)}
-                    aria-current={isActive ? 'true' : undefined}
-                    className="flex min-w-0 flex-1 items-center gap-2.5 py-2.5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D51D45]"
+                return (
+                  <li
+                    key={ch.id}
+                    className={`flex items-center gap-1.5 px-3 transition-colors ${
+                      isActive
+                        ? 'bg-[#D51D45]/14'
+                        : 'hover:bg-[#17171E]/85'
+                    }`}
                   >
-                    <span
-                      className={`font-mono w-8 shrink-0 text-xs font-semibold tabular-nums ${
-                        isActive ? 'text-[#D51D45]' : 'text-[#A1A1AA]'
-                      }`}
+                    <button
+                      type="button"
+                      onClick={() => onSelectChannel(ch)}
+                      aria-current={isActive ? 'true' : undefined}
+                      className="flex min-w-0 flex-1 items-center gap-2.5 py-2.5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D51D45]"
                     >
-                      {numLabel}
-                    </span>
+                      <span
+                        className={`font-mono w-12 shrink-0 text-xs font-semibold tabular-nums ${
+                          isActive ? 'text-[#D51D45]' : 'text-[#A1A1AA]'
+                        }`}
+                      >
+                        {numLabel}
+                      </span>
 
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
@@ -400,7 +465,26 @@ export function WatchSidebar({
                 </li>
               );
             })}
-          </ul>
+            </ul>
+            {remainingCount > 0 && (
+              <div className="border-t border-[#292930] p-3">
+                <button
+                  type="button"
+                  data-testid="sidebar-load-more"
+                  onClick={() =>
+                    setVisibleCount((prev) => prev + SIDEBAR_PAGE_SIZE)
+                  }
+                  className="flex h-9 w-full items-center justify-center gap-1.5 rounded-md border border-[#292930] bg-[#17171E] text-xs font-semibold text-[#F4F4F5] transition-colors hover:border-[#D51D45]"
+                >
+                  <ChevronDown className="h-3.5 w-3.5 text-[#D51D45]" aria-hidden="true" />
+                  <span>
+                    Load {Math.min(SIDEBAR_PAGE_SIZE, remainingCount)} more (
+                    {remainingCount.toLocaleString()} left)
+                  </span>
+                </button>
+              </div>
+            )}
+          </>
         )}
       </div>
     </aside>

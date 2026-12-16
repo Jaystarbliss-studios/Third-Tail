@@ -16,6 +16,8 @@ export const CHANNEL_NUMBER_RANGES = {
   music: 801,
   geo: 851,
   custom: 951,
+  world: 1001,
+  fast: 10001,
 } as const;
 
 export const LIVE_BEHIND_THRESHOLD_SECONDS = 5;
@@ -131,7 +133,19 @@ const COUNTRY_TO_DEFAULT_LANGUAGE: Record<string, string> = {
   KE: 'English',
   UG: 'English',
   ZW: 'English',
+  ZM: 'English',
+  BW: 'English',
+  NA: 'English',
+  TZ: 'English',
+  RW: 'English',
+  SL: 'English',
+  LR: 'English',
+  GM: 'English',
+  MW: 'English',
+  JM: 'English',
+  TT: 'English',
   SG: 'English',
+  PH: 'English',
   DE: 'German',
   AT: 'German',
   CH: 'German',
@@ -139,9 +153,20 @@ const COUNTRY_TO_DEFAULT_LANGUAGE: Record<string, string> = {
   BE: 'French',
   LU: 'French',
   CG: 'French',
+  CD: 'French',
   CI: 'French',
   SN: 'French',
   CM: 'French',
+  BJ: 'French',
+  TG: 'French',
+  BF: 'French',
+  ML: 'French',
+  NE: 'French',
+  GN: 'French',
+  GA: 'French',
+  TD: 'French',
+  MG: 'French',
+  HT: 'French',
   ES: 'Spanish',
   MX: 'Spanish',
   AR: 'Spanish',
@@ -152,8 +177,21 @@ const COUNTRY_TO_DEFAULT_LANGUAGE: Record<string, string> = {
   UY: 'Spanish',
   EC: 'Spanish',
   DO: 'Spanish',
+  BO: 'Spanish',
+  PY: 'Spanish',
+  CR: 'Spanish',
+  PA: 'Spanish',
+  GT: 'Spanish',
+  HN: 'Spanish',
+  SV: 'Spanish',
+  NI: 'Spanish',
+  CU: 'Spanish',
+  PR: 'Spanish',
   BR: 'Portuguese',
   PT: 'Portuguese',
+  AO: 'Portuguese',
+  MZ: 'Portuguese',
+  CV: 'Portuguese',
   IT: 'Italian',
   JP: 'Japanese',
   KR: 'Korean',
@@ -168,11 +206,19 @@ const COUNTRY_TO_DEFAULT_LANGUAGE: Record<string, string> = {
   MA: 'Arabic',
   DZ: 'Arabic',
   TN: 'Arabic',
+  LY: 'Arabic',
+  SD: 'Arabic',
   IQ: 'Arabic',
   KW: 'Arabic',
   OM: 'Arabic',
+  BH: 'Arabic',
+  YE: 'Arabic',
+  SY: 'Arabic',
+  PS: 'Arabic',
   IN: 'Hindi',
   RU: 'Russian',
+  BY: 'Russian',
+  KZ: 'Russian',
   PL: 'Polish',
   SE: 'Swedish',
   NO: 'Norwegian',
@@ -180,10 +226,12 @@ const COUNTRY_TO_DEFAULT_LANGUAGE: Record<string, string> = {
   TW: 'Chinese',
   HK: 'Chinese',
   GR: 'Greek',
+  CY: 'Greek',
   UA: 'Ukrainian',
   IR: 'Persian',
   ID: 'Indonesian',
   RO: 'Romanian',
+  MD: 'Romanian',
   VN: 'Vietnamese',
   TH: 'Thai',
 };
@@ -361,19 +409,26 @@ export function searchGlobalChannels(
   const trimmed = query.trim().toLowerCase();
   if (!trimmed) return [];
   const digitsOnly = trimmed.replace(/\D/g, '');
-  const isNumericQuery = /^\d{1,3}$/.test(trimmed);
+  const isNumericQuery = /^\d{1,5}$/.test(trimmed);
 
   const scored: Array<{ channel: Channel; score: number }> = [];
 
   for (const ch of channels) {
     const numStr = formatChannelNumber(ch.channelNumber);
+    const rawNumStr = ch.channelNumber ? String(Math.floor(ch.channelNumber)) : '';
     const lang = resolveChannelLanguage(ch).toLowerCase();
     const nameLower = ch.name.toLowerCase();
     let score = 0;
 
-    if (digitsOnly && numStr === digitsOnly.padStart(3, '0')) {
+    if (
+      digitsOnly &&
+      (numStr === digitsOnly.padStart(3, '0') || rawNumStr === digitsOnly)
+    ) {
       score += 1000;
-    } else if (isNumericQuery && numStr.startsWith(digitsOnly)) {
+    } else if (
+      isNumericQuery &&
+      (numStr.startsWith(digitsOnly) || rawNumStr.startsWith(digitsOnly))
+    ) {
       score += 500;
     } else if (digitsOnly && numStr.includes(digitsOnly)) {
       score += 250;
@@ -515,7 +570,7 @@ const COUNTRY_CODE_LABELS: Record<string, string> = {
   IN: 'India',
   BR: 'Brazil',
   MX: 'Mexico',
-  TR: 'Turkey',
+  TR: 'Türkiye',
   SA: 'Saudi Arabia',
   AE: 'United Arab Emirates',
   EG: 'Egypt',
@@ -546,6 +601,11 @@ const COUNTRY_CODE_LABELS: Record<string, string> = {
   HK: 'Hong Kong',
 };
 
+const GUIDE_REGION_DISPLAY =
+  typeof Intl !== 'undefined' && typeof Intl.DisplayNames === 'function'
+    ? new Intl.DisplayNames(['en'], { type: 'region' })
+    : null;
+
 /**
  * Resolves a human-readable country label for any channel (falling back to International).
  */
@@ -553,14 +613,29 @@ export function resolveChannelCountry(
   channel: Pick<Channel, 'countryName' | 'countryCode' | 'originCountryCode'>,
 ): string {
   const explicitName = channel.countryName?.trim();
-  if (explicitName && explicitName.toLowerCase() !== 'unknown') {
+  if (
+    explicitName &&
+    explicitName.toLowerCase() !== 'unknown' &&
+    explicitName.toLowerCase() !== 'unknown region'
+  ) {
     return explicitName;
   }
   const code = (channel.originCountryCode || channel.countryCode || '')
     .trim()
     .toUpperCase();
-  if (code && COUNTRY_CODE_LABELS[code]) {
-    return COUNTRY_CODE_LABELS[code];
+  const normalizedCode = code === 'UK' ? 'GB' : code;
+  if (normalizedCode && COUNTRY_CODE_LABELS[normalizedCode]) {
+    return COUNTRY_CODE_LABELS[normalizedCode];
+  }
+  if (normalizedCode && /^[A-Z]{2}$/.test(normalizedCode) && GUIDE_REGION_DISPLAY) {
+    try {
+      const display = GUIDE_REGION_DISPLAY.of(normalizedCode);
+      if (display && display.toUpperCase() !== normalizedCode) {
+        return display;
+      }
+    } catch {
+      // Ignore invalid ISO code
+    }
   }
   return 'International';
 }
@@ -641,7 +716,7 @@ export function resolveChannelFromRouteRef(
   const trimmed = channelRef.trim();
   if (!trimmed) return null;
 
-  if (/^\d{1,4}$/.test(trimmed)) {
+  if (/^\d{1,5}$/.test(trimmed)) {
     const byNum = findChannelByNumber(channels, trimmed);
     if (byNum) return byNum;
   }

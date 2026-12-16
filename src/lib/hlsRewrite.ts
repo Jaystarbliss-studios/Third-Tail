@@ -20,6 +20,15 @@ export function isHlsManifestResponse(
 }
 
 /**
+ * Checks whether response text looks like an HLS M3U8 manifest even when an upstream
+ * host omits `.m3u8` from the URL or sends a generic `text/plain` Content-Type.
+ */
+export function looksLikeHlsManifestText(text: string): boolean {
+  const trimmed = text.trimStart();
+  return trimmed.startsWith('#EXTM3U');
+}
+
+/**
  * Builds a proxied URL for either a same-origin path (`/api/hls-proxy`)
  * or an external Cloudflare Worker base URL (`https://proxy.example.workers.dev`).
  */

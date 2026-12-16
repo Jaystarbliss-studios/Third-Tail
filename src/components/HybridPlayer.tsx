@@ -150,6 +150,7 @@ export function HybridPlayer({
         channel.streamUrl,
         undefined,
         Boolean(channel.streamReferer || channel.streamUserAgent),
+        Boolean(channel.isGeoRestricted),
       )
     ) {
       return 'proxied';
@@ -160,6 +161,10 @@ export function HybridPlayer({
     hasHls ? 'loading' : 'fallback',
   );
   const [diagnosticMsg, setDiagnosticMsg] = useState<string | null>(null);
+  const [lastFailure, setLastFailure] = useState<{
+    category: string;
+    httpStatus?: number;
+  } | null>(null);
   const [signalLost, setSignalLost] = useState(false);
   const [isReconnectingNow, setIsReconnectingNow] = useState(false);
   const [isBuffering, setIsBuffering] = useState(false);
@@ -269,6 +274,7 @@ export function HybridPlayer({
     setActiveSubtitleTrack(-1);
     setCcMenuOpen(false);
     setDiagnosticMsg(null);
+    setLastFailure(null);
     setIsBuffering(false);
     setShowBufferBadge(false);
     setIsBehindLive(false);
@@ -283,6 +289,7 @@ export function HybridPlayer({
           channel.streamUrl,
           undefined,
           Boolean(channel.streamReferer || channel.streamUserAgent),
+          Boolean(channel.isGeoRestricted),
         )
       ) {
         setSourceMode('proxied');
@@ -307,6 +314,7 @@ export function HybridPlayer({
     channel.streamUrl,
     channel.streamReferer,
     channel.streamUserAgent,
+    channel.isGeoRestricted,
     channel.fallback,
     proxyBaseUrl,
     clearReconnectTimer,
@@ -470,6 +478,7 @@ export function HybridPlayer({
             channel.streamUrl!,
             undefined,
             Boolean(channel.streamReferer || channel.streamUserAgent),
+            Boolean(channel.isGeoRestricted),
           ) &&
           attemptIdx % 2 === 1
         ) {
@@ -495,6 +504,7 @@ export function HybridPlayer({
           signalLostRef.current = false;
           reconnectAttemptRef.current = 0;
           setSignalLost(false);
+          setLastFailure(null);
           setIsReconnectingNow(false);
           setIsBuffering(false);
           setShowBufferBadge(false);
@@ -546,6 +556,10 @@ export function HybridPlayer({
           setIsBuffering(false);
           setShowBufferBadge(false);
           teardownHls();
+          setLastFailure({
+            category: decision.diagnostic.category,
+            httpStatus: decision.diagnostic.httpStatus,
+          });
           if (
             shouldAutoFallbackToYouTube(
               hadPlayedRef.current,
@@ -896,6 +910,7 @@ export function HybridPlayer({
     channel.streamUrl,
     channel.streamReferer,
     channel.streamUserAgent,
+    channel.isGeoRestricted,
     channel.fallback,
     isHlsStage,
     sourceMode,
@@ -1270,7 +1285,7 @@ export function HybridPlayer({
   const submitChannelDial = useCallback(
     (digits: string) => {
       if (!onTuneChannelNumber) return;
-      const cleaned = digits.replace(/\D/g, '').slice(0, 3);
+      const cleaned = digits.replace(/\D/g, '').slice(0, 5);
       if (!cleaned) return;
       const result = onTuneChannelNumber(cleaned);
       if (result.ok) {
@@ -1291,7 +1306,7 @@ export function HybridPlayer({
   }, [dialFeedback]);
 
   // Keyboard shortcuts: Space (Play/Pause), M (Mute), F (Fullscreen), L (Back to Live),
-  // P / [ (Prev Channel), N / ] (Next Channel), and 0-9 TV remote 3-digit channel dial
+  // P / [ (Prev Channel), N / ] (Next Channel), and 0-9 TV remote 3-5 digit channel dial
   useEffect(() => {
     if (shortcutsDisabled) return;
 
@@ -1308,15 +1323,15 @@ export function HybridPlayer({
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
 
-      // Direct 0-9 TV remote channel number entry
+      // Direct 0-9 TV remote channel number entry (supports 3-, 4-, and 5-digit global/FAST numbers)
       if (/^[0-9]$/.test(e.key) && onTuneChannelNumber) {
         e.preventDefault();
         setOsdDigits((prev) => {
-          const next = (prev + e.key).slice(0, 3);
+          const next = (prev + e.key).slice(0, 5);
           if (osdTimerRef.current) {
             clearTimeout(osdTimerRef.current);
           }
-          if (next.length === 3) {
+          if (next.length === 5) {
             osdTimerRef.current = setTimeout(() => {
               submitChannelDial(next);
               setOsdDigits('');
@@ -1327,7 +1342,7 @@ export function HybridPlayer({
                 submitChannelDial(next);
               }
               setOsdDigits('');
-            }, 1500);
+            }, next.length >= 3 ? 850 : 1500);
           }
           return next;
         });
@@ -1459,6 +1474,7 @@ export function HybridPlayer({
     if (!channel.streamUrl) return;
     clearReconnectTimer();
     setDiagnosticMsg(null);
+    setLastFailure(null);
     reconnectAttemptRef.current = 0;
     setIsReconnectingNow(true);
     const preferredMode: PlayerSourceMode =
@@ -1467,6 +1483,7 @@ export function HybridPlayer({
         channel.streamUrl,
         undefined,
         Boolean(channel.streamReferer || channel.streamUserAgent),
+        Boolean(channel.isGeoRestricted),
       )
         ? 'proxied'
         : 'direct';
@@ -1721,6 +1738,20 @@ export function HybridPlayer({
                     </span>
                   </div>
 
+                  {(channel.isGeoRestricted ||
+                    lastFailure?.httpStatus === 401 ||
+                    lastFailure?.httpStatus === 403 ||
+                    lastFailure?.httpStatus === 451) && (
+                    <p
+                      data-testid="no-signal-vpn-hint"
+                      className="mt-2 max-w-md text-[11px] leading-relaxed text-[#71717A] sm:text-xs"
+                    >
+                      {sourceMode === 'proxied'
+                        ? `Region-specific broadcast (${channel.originCountryName || channel.countryName || 'regional'}) · Connect your VPN to that region and try Direct VPN or Reconnect.`
+                        : `Region-specific broadcast (${channel.originCountryName || channel.countryName || 'regional'}) · Verify your VPN is set to that region, or try the CORS Relay.`}
+                    </p>
+                  )}
+
                   <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
                     {channel.streamUrl && (
                       <button
@@ -1734,6 +1765,28 @@ export function HybridPlayer({
                           aria-hidden="true"
                         />
                         <span>Reconnect Now</span>
+                      </button>
+                    )}
+
+                    {hasHls && sourceMode === 'proxied' && (
+                      <button
+                        type="button"
+                        onClick={() => handleManualSourceSwitch('direct')}
+                        data-testid="no-signal-direct-vpn-button"
+                        className="inline-flex h-10 items-center gap-2 rounded-md border border-[#292930] bg-[#17171E] px-4 text-xs font-medium text-[#F4F4F5] transition-colors duration-200 hover:border-[#D51D45]/70 hover:bg-[#1E1E28] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D51D45]"
+                      >
+                        <span>Use My VPN (Direct)</span>
+                      </button>
+                    )}
+
+                    {canUseProxy && sourceMode === 'direct' && (
+                      <button
+                        type="button"
+                        onClick={() => handleManualSourceSwitch('proxied')}
+                        data-testid="no-signal-relay-button"
+                        className="inline-flex h-10 items-center gap-2 rounded-md border border-[#292930] bg-[#17171E] px-4 text-xs font-medium text-[#F4F4F5] transition-colors duration-200 hover:border-[#D51D45]/70 hover:bg-[#1E1E28] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D51D45]"
+                      >
+                        <span>Try Relay</span>
                       </button>
                     )}
 
@@ -2248,7 +2301,7 @@ export function HybridPlayer({
               CH
             </span>
             <label htmlFor="channel-number-tuner" className="sr-only">
-              Enter 3-digit channel number
+              Enter channel number
             </label>
             <input
               id="channel-number-tuner"
@@ -2256,18 +2309,18 @@ export function HybridPlayer({
               type="text"
               inputMode="numeric"
               pattern="[0-9]*"
-              maxLength={3}
+              maxLength={5}
               value={dialInput}
               onChange={(e) => {
-                const digits = e.target.value.replace(/\D/g, '').slice(0, 3);
+                const digits = e.target.value.replace(/\D/g, '').slice(0, 5);
                 setDialInput(digits);
                 setDialFeedback(null);
-                if (digits.length === 3) {
+                if (digits.length === 5) {
                   submitChannelDial(digits);
                 }
               }}
               placeholder={activeChannelNumberLabel}
-              className="h-9 w-16 bg-transparent px-2.5 text-center font-mono text-xs font-semibold tracking-widest tabular-nums text-[#F4F4F5] placeholder:text-[#71717A] focus:outline-none"
+              className="h-9 w-20 bg-transparent px-2 text-center font-mono text-xs font-semibold tracking-widest tabular-nums text-[#F4F4F5] placeholder:text-[#71717A] focus:outline-none"
             />
             <button
               type="submit"

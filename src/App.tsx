@@ -44,6 +44,13 @@ import {
   resolveCountryName,
   type DynamicFeedKey,
 } from './lib/iptvFeeds';
+import {
+  buildRegionCounts,
+  deserializeWorldCatalog,
+  matchesWorldRegion,
+  type CompactWorldCatalogPayload,
+} from './lib/worldCatalog';
+import { deserializeFastCatalog } from './lib/fastCatalog';
 import { lookupEpgForChannel } from './lib/epgParser';
 import {
   CUSTOM_PROXY_STORAGE_KEY,
@@ -60,6 +67,7 @@ import type {
   PlayerSourceMode,
   ProxyRelayKind,
   SavedPlaylist,
+  WorldRegion,
   XtreamMemorySession,
 } from './types/channel';
 
@@ -160,6 +168,7 @@ export default function App() {
   );
   const [selectedCategory, setSelectedCategory] =
     useState<DirectoryCategory>('All Channels');
+  const [selectedRegion, setSelectedRegion] = useState<WorldRegion>('ALL');
   const [selectedLanguage, setSelectedLanguage] = useState<string>('ALL');
   const [selectedCountry, setSelectedCountry] = useState<string>('ALL');
   const [sortBy, setSortBy] = useState<ChannelSortOrder>('number');
@@ -172,6 +181,7 @@ export default function App() {
   // Watch Page collapsible sidebar guide state
   const [sidebarScope, setSidebarScope] =
     useState<SidebarGuideScope>('All Channels');
+  const [sidebarRegion, setSidebarRegion] = useState<WorldRegion>('ALL');
   const [sidebarLanguage, setSidebarLanguage] = useState<string>('ALL');
   const [sidebarCountry, setSidebarCountry] = useState<string>('ALL');
   const [sidebarSearch, setSidebarSearch] = useState<string>('');
@@ -212,6 +222,12 @@ export default function App() {
   const [dynamicFeeds, setDynamicFeeds] = useState<
     Partial<Record<DynamicFeedKey, DynamicFeedBucket>>
   >({});
+  // Full global + African + Nigerian live TV catalog (thousands of channels)
+  const [worldChannels, setWorldChannels] = useState<Channel[]>([]);
+  const [worldLoading, setWorldLoading] = useState<boolean>(true);
+  // Global 24/7 FAST & themed channel catalogs (Pluto TV, Samsung TV Plus, Roku, Tubi, Free-TV)
+  const [fastChannels, setFastChannels] = useState<Channel[]>([]);
+  const [fastLoading, setFastLoading] = useState<boolean>(true);
   const [allFeedsLoading, setAllFeedsLoading] = useState<boolean>(true);
   const [allFeedsLoaded, setAllFeedsLoaded] = useState<boolean>(false);
   const [allFeedsRetryToken, setAllFeedsRetryToken] = useState<number>(0);
@@ -400,6 +416,74 @@ export default function App() {
     };
   }, [allFeedsRetryToken]);
 
+  // Load the full Nigerian, African & Worldwide catalog (thousands of live HLS channels) in parallel
+  useEffect(() => {
+    let cancelled = false;
+    setWorldLoading(true);
+
+    fetch('/api/world-channels')
+      .then(async (res) => {
+        const contentType = res.headers.get('content-type') || '';
+        const data = contentType.includes('application/json')
+          ? ((await res.json()) as CompactWorldCatalogPayload)
+          : null;
+        if (!res.ok || !data || !Array.isArray(data.rows)) {
+          return;
+        }
+        if (!cancelled) {
+          setWorldChannels(
+            deserializeWorldCatalog(data, CHANNEL_NUMBER_RANGES.world),
+          );
+        }
+      })
+      .catch(() => {
+        // Degrade gracefully to built-in + category feeds if global index is temporarily unreachable
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setWorldLoading(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [allFeedsRetryToken]);
+
+  // Load 24/7 FAST & themed catalogs (Pluto TV Global, Samsung TV Plus Global, Roku, Tubi, Free-TV) in parallel
+  useEffect(() => {
+    let cancelled = false;
+    setFastLoading(true);
+
+    fetch('/api/fast-channels')
+      .then(async (res) => {
+        const contentType = res.headers.get('content-type') || '';
+        const data = contentType.includes('application/json')
+          ? ((await res.json()) as CompactWorldCatalogPayload)
+          : null;
+        if (!res.ok || !data || !Array.isArray(data.rows)) {
+          return;
+        }
+        if (!cancelled) {
+          setFastChannels(
+            deserializeFastCatalog(data, CHANNEL_NUMBER_RANGES.fast),
+          );
+        }
+      })
+      .catch(() => {
+        // Degrade gracefully if FAST catalog is temporarily unreachable
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setFastLoading(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [allFeedsRetryToken]);
+
   // Determine which dynamic feed key is active if a user explicitly retries a failed category
   const activeFeedKey: DynamicFeedKey | null = useMemo(() => {
     if (route.page === 'watch') {
@@ -538,7 +622,51 @@ export default function App() {
     [xtreamSession, customM3uChannels],
   );
 
-  // All globally playable channels in canonical 3-digit channel order (Featured + all live categories + Custom)
+  // Deduplicated world channels that aren't already in BUILTIN_CHANNELS or the 8 curated category feeds
+  const dedupedWorldChannels = useMemo(() => {
+    if (worldChannels.length === 0) return [];
+    const seenUrls = new Set<string>(BUILTIN_STREAM_URL_SET);
+    for (const key of ALL_DYNAMIC_FEED_KEYS) {
+      const bucket = dynamicFeeds[key];
+      if (!bucket) continue;
+      for (const ch of bucket.channels) {
+        const urlKey = (ch.streamUrl ?? '').trim().toLowerCase();
+        if (urlKey) seenUrls.add(urlKey);
+      }
+    }
+    return worldChannels.filter((ch) => {
+      const urlKey = (ch.streamUrl ?? '').trim().toLowerCase();
+      if (!urlKey || seenUrls.has(urlKey)) return false;
+      seenUrls.add(urlKey);
+      return true;
+    });
+  }, [worldChannels, dynamicFeeds]);
+
+  // Deduplicated FAST 24/7 channels that aren't already in built-in, category, or world catalogs
+  const dedupedFastChannels = useMemo(() => {
+    if (fastChannels.length === 0) return [];
+    const seenUrls = new Set<string>(BUILTIN_STREAM_URL_SET);
+    for (const key of ALL_DYNAMIC_FEED_KEYS) {
+      const bucket = dynamicFeeds[key];
+      if (!bucket) continue;
+      for (const ch of bucket.channels) {
+        const urlKey = (ch.streamUrl ?? '').trim().toLowerCase();
+        if (urlKey) seenUrls.add(urlKey);
+      }
+    }
+    for (const ch of dedupedWorldChannels) {
+      const urlKey = (ch.streamUrl ?? '').trim().toLowerCase();
+      if (urlKey) seenUrls.add(urlKey);
+    }
+    return fastChannels.filter((ch) => {
+      const urlKey = (ch.streamUrl ?? '').trim().toLowerCase();
+      if (!urlKey || seenUrls.has(urlKey)) return false;
+      seenUrls.add(urlKey);
+      return true;
+    });
+  }, [fastChannels, dynamicFeeds, dedupedWorldChannels]);
+
+  // All globally playable channels in canonical channel order (Featured + live categories + Full World + 24/7 FAST + Custom)
   const allGlobalChannels = useMemo(() => {
     const map = new Map<string, Channel>();
     for (const ch of BUILTIN_CHANNELS) map.set(ch.id, ch);
@@ -547,9 +675,11 @@ export default function App() {
       if (!bucket) continue;
       for (const ch of bucket.channels) map.set(ch.id, ch);
     }
+    for (const ch of dedupedWorldChannels) map.set(ch.id, ch);
+    for (const ch of dedupedFastChannels) map.set(ch.id, ch);
     for (const ch of customAllChannels) map.set(ch.id, ch);
     return Array.from(map.values());
-  }, [dynamicFeeds, customAllChannels]);
+  }, [dynamicFeeds, dedupedWorldChannels, dedupedFastChannels, customAllChannels]);
 
   const allGeoChannels = useMemo(() => {
     const map = new Map<string, Channel>();
@@ -561,7 +691,7 @@ export default function App() {
     return Array.from(map.values());
   }, [dynamicFeeds]);
 
-  // Full channel index across Featured, all dynamic feeds, geo-restricted, and custom/Xtream (with 3-digit numbers)
+  // Full channel index across Featured, all dynamic feeds, global catalog, geo-restricted, and custom/Xtream
   const numberedKnownChannels = useMemo(() => {
     const map = new Map<string, Channel>();
     for (const ch of allGlobalChannels) map.set(ch.id, ch);
@@ -707,16 +837,22 @@ export default function App() {
     const counts: Partial<Record<DirectoryCategory, number>> = {
       'All Channels': allGlobalChannels.length,
       Featured: BUILTIN_CHANNELS.length,
+      General: 0,
       Custom: customAllChannels.length,
     };
     for (const key of ALL_DYNAMIC_FEED_KEYS) {
       const cap = (key.charAt(0).toUpperCase() + key.slice(1)) as DirectoryCategory;
-      const builtinInCat = BUILTIN_CHANNELS.filter((ch) => ch.category === cap).length;
-      const bucket = dynamicFeeds[key];
-      counts[cap] = builtinInCat + (bucket ? bucket.channels.length : 0);
+      counts[cap] = 0;
+    }
+    for (const ch of allGlobalChannels) {
+      if (ch.playlistId) continue;
+      const cat = ch.category as DirectoryCategory;
+      if (cat !== 'Featured' && cat !== 'Custom') {
+        counts[cat] = (counts[cat] ?? 0) + 1;
+      }
     }
     return counts;
-  }, [allGlobalChannels.length, customAllChannels.length, dynamicFeeds]);
+  }, [allGlobalChannels, customAllChannels.length]);
 
   const sidebarScopeCounts = useMemo<
     Partial<Record<SidebarGuideScope, number>>
@@ -750,7 +886,7 @@ export default function App() {
     return allFeedsLoaded ? 0 : null;
   }, [vpnMode, vpnCategory, dynamicFeeds, allGeoChannels.length, allFeedsLoaded]);
 
-  // Browse directory scope before language/country/search filtering
+  // Browse directory scope before region/language/country/search filtering
   const currentDirectoryScopeChannels = useMemo(() => {
     if (navSection === 'favorites') {
       return numberedKnownChannels.filter((ch) => favoriteIds.has(ch.id));
@@ -769,12 +905,9 @@ export default function App() {
     if (selectedCategory === 'Custom') {
       return customAllChannels;
     }
-    const feedKey = categoryToFeedKey(selectedCategory);
-    const builtinInCat = BUILTIN_CHANNELS.filter(
-      (ch) => ch.category === selectedCategory,
+    return allGlobalChannels.filter(
+      (ch) => !ch.playlistId && ch.category === selectedCategory,
     );
-    const dynamicInCat = feedKey ? dynamicFeeds[feedKey]?.channels ?? [] : [];
-    return [...builtinInCat, ...dynamicInCat];
   }, [
     navSection,
     numberedKnownChannels,
@@ -785,17 +918,31 @@ export default function App() {
     selectedCategory,
     allGlobalChannels,
     customAllChannels,
-    dynamicFeeds,
   ]);
 
-  const languageBuckets = useMemo(
-    () => buildLanguageBuckets(currentDirectoryScopeChannels),
+  const directoryRegionCounts = useMemo(
+    () => buildRegionCounts(currentDirectoryScopeChannels),
     [currentDirectoryScopeChannels],
   );
 
+  const regionScopedDirectoryChannels = useMemo(
+    () =>
+      selectedRegion === 'ALL' || vpnMode
+        ? currentDirectoryScopeChannels
+        : currentDirectoryScopeChannels.filter((ch) =>
+            matchesWorldRegion(ch, selectedRegion),
+          ),
+    [currentDirectoryScopeChannels, selectedRegion, vpnMode],
+  );
+
+  const languageBuckets = useMemo(
+    () => buildLanguageBuckets(regionScopedDirectoryChannels),
+    [regionScopedDirectoryChannels],
+  );
+
   const countryBuckets = useMemo(
-    () => buildCountryBuckets(currentDirectoryScopeChannels),
-    [currentDirectoryScopeChannels],
+    () => buildCountryBuckets(regionScopedDirectoryChannels),
+    [regionScopedDirectoryChannels],
   );
 
   const visibleChannels = useMemo(
@@ -806,6 +953,7 @@ export default function App() {
         category: selectedCategory,
         query: searchQuery,
         favoriteIds,
+        region: vpnMode ? 'ALL' : selectedRegion,
         language: selectedLanguage,
         country: vpnMode ? 'ALL' : selectedCountry,
         sortBy,
@@ -817,14 +965,15 @@ export default function App() {
       selectedCategory,
       searchQuery,
       favoriteIds,
-      selectedLanguage,
       vpnMode,
+      selectedRegion,
+      selectedLanguage,
       selectedCountry,
       sortBy,
     ],
   );
 
-  // Watch Page Sidebar channel scope (supports All Channels, Featured, Favorites, all categories, Custom, Geo-Restricted)
+  // Watch Page Sidebar channel scope (supports All Channels, Featured, Favorites, all categories, General, Custom, Geo-Restricted)
   const sidebarScopeChannels = useMemo(() => {
     if (sidebarScope === 'All Channels') {
       return allGlobalChannels;
@@ -841,12 +990,9 @@ export default function App() {
     if (sidebarScope === 'Geo-Restricted') {
       return allGeoChannels;
     }
-    const feedKey = categoryToFeedKey(sidebarScope);
-    const builtinInCat = BUILTIN_CHANNELS.filter(
-      (ch) => ch.category === sidebarScope,
+    return allGlobalChannels.filter(
+      (ch) => !ch.playlistId && ch.category === sidebarScope,
     );
-    const dynamicInCat = feedKey ? dynamicFeeds[feedKey]?.channels ?? [] : [];
-    return [...builtinInCat, ...dynamicInCat];
   }, [
     sidebarScope,
     allGlobalChannels,
@@ -854,17 +1000,31 @@ export default function App() {
     favoriteIds,
     customAllChannels,
     allGeoChannels,
-    dynamicFeeds,
   ]);
 
-  const sidebarLanguageBuckets = useMemo(
-    () => buildLanguageBuckets(sidebarScopeChannels),
+  const sidebarRegionCounts = useMemo(
+    () => buildRegionCounts(sidebarScopeChannels),
     [sidebarScopeChannels],
   );
 
+  const sidebarRegionScopedChannels = useMemo(
+    () =>
+      sidebarRegion === 'ALL'
+        ? sidebarScopeChannels
+        : sidebarScopeChannels.filter((ch) =>
+            matchesWorldRegion(ch, sidebarRegion),
+          ),
+    [sidebarScopeChannels, sidebarRegion],
+  );
+
+  const sidebarLanguageBuckets = useMemo(
+    () => buildLanguageBuckets(sidebarRegionScopedChannels),
+    [sidebarRegionScopedChannels],
+  );
+
   const sidebarCountryBuckets = useMemo(
-    () => buildCountryBuckets(sidebarScopeChannels),
-    [sidebarScopeChannels],
+    () => buildCountryBuckets(sidebarRegionScopedChannels),
+    [sidebarRegionScopedChannels],
   );
 
   const sidebarVisibleChannels = useMemo(
@@ -875,6 +1035,7 @@ export default function App() {
         category: 'All Channels',
         query: sidebarSearch,
         favoriteIds,
+        region: sidebarRegion,
         language: sidebarLanguage,
         country: sidebarCountry,
         sortBy: 'number',
@@ -885,6 +1046,7 @@ export default function App() {
       sidebarScope,
       sidebarSearch,
       favoriteIds,
+      sidebarRegion,
       sidebarLanguage,
       sidebarCountry,
     ],
@@ -1030,6 +1192,8 @@ export default function App() {
           sidebarChannels={sidebarVisibleChannels}
           sidebarScope={sidebarScope}
           sidebarScopeCounts={sidebarScopeCounts}
+          sidebarRegion={sidebarRegion}
+          sidebarRegionCounts={sidebarRegionCounts}
           sidebarLanguage={sidebarLanguage}
           sidebarCountry={sidebarCountry}
           sidebarSearch={sidebarSearch}
@@ -1043,7 +1207,7 @@ export default function App() {
               sidebarScope !== 'Custom') ||
               (activeFeedKey && loadingFeedKey === activeFeedKey),
           )}
-          sidebarSyncingAll={allFeedsLoading}
+          sidebarSyncingAll={allFeedsLoading || worldLoading || fastLoading}
           sidebarError={activeFeedKey ? feedError : null}
           proxyBaseUrl={proxyBaseUrl}
           relayKind={relayKind}
@@ -1065,10 +1229,16 @@ export default function App() {
           onSourceModeChange={setActivePlayerMode}
           onSelectSidebarScope={(scope) => {
             setSidebarScope(scope);
+            setSidebarRegion('ALL');
             setSidebarLanguage('ALL');
             setSidebarCountry('ALL');
             setSidebarSearch('');
             setFeedRetryToken(0);
+          }}
+          onSelectSidebarRegion={(region) => {
+            setSidebarRegion(region);
+            setSidebarCountry('ALL');
+            setSidebarLanguage('ALL');
           }}
           onSelectSidebarLanguage={setSidebarLanguage}
           onSelectSidebarCountry={setSidebarCountry}
@@ -1151,6 +1321,8 @@ export default function App() {
               activeChannelFallback={activeChannel.fallback}
               selectedCategory={selectedCategory}
               categoryCounts={categoryCounts}
+              selectedRegion={selectedRegion}
+              regionCounts={directoryRegionCounts}
               languageBuckets={languageBuckets}
               selectedLanguage={selectedLanguage}
               countryBuckets={countryBuckets}
@@ -1172,7 +1344,7 @@ export default function App() {
                       selectedCategory !== 'Custom'))) ||
                   (activeFeedKey && loadingFeedKey === activeFeedKey),
               )}
-              isSyncingAllFeeds={allFeedsLoading}
+              isSyncingAllFeeds={allFeedsLoading || worldLoading || fastLoading}
               categoryError={activeFeedKey ? feedError : null}
               searchQuery={searchQuery}
               favoriteIds={favoriteIds}
@@ -1188,6 +1360,12 @@ export default function App() {
                 }
                 setFeedRetryToken(0);
               }}
+              onSelectRegion={(region) => {
+                setVpnMode(false);
+                setSelectedRegion(region);
+                setSelectedCountry('ALL');
+                setSelectedLanguage('ALL');
+              }}
               onSelectLanguage={setSelectedLanguage}
               onSelectCountry={setSelectedCountry}
               onSortChange={setSortBy}
@@ -1196,6 +1374,7 @@ export default function App() {
                 if (currentKey) {
                   setVpnCategory(currentKey);
                 }
+                setSelectedRegion('ALL');
                 setSelectedVpnCountry('ALL');
                 setSelectedLanguage('ALL');
                 setSelectedCountry('ALL');

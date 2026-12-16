@@ -50,6 +50,18 @@
   force = true
 
 [[redirects]]
+  from = "/api/world-channels"
+  to = "/.netlify/functions/world-channels"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/fast-channels"
+  to = "/.netlify/functions/fast-channels"
+  status = 200
+  force = true
+
+[[redirects]]
   from = "/api/category-feed"
   to = "/.netlify/functions/category-feed"
   status = 200

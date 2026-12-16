@@ -3,6 +3,7 @@ import type {
   ChannelSortOrder,
   DirectoryCategory,
   SavedPlaylist,
+  WorldRegion,
 } from '../types/channel';
 import {
   formatChannelNumber,
@@ -10,6 +11,7 @@ import {
   resolveChannelLanguage,
   sortChannels,
 } from './channelGuide';
+import { matchesWorldRegion } from './worldCatalog';
 
 export const DIRECTORY_CATEGORIES: DirectoryCategory[] = [
   'All Channels',
@@ -22,6 +24,7 @@ export const DIRECTORY_CATEGORIES: DirectoryCategory[] = [
   'Kids',
   'Animation',
   'Music',
+  'General',
   'Custom',
 ];
 
@@ -45,8 +48,10 @@ export function filterChannels(params: {
   favoriteIds: Set<string>;
   /** Optional language filter ('ALL' or canonical language name like 'English', 'German') */
   language?: string;
-  /** Optional country filter ('ALL' or canonical country name like 'Germany', 'Qatar') */
+  /** Optional country filter ('ALL' or canonical country name like 'Germany', 'Nigeria') */
   country?: string;
+  /** Optional continent/region filter ('ALL' | 'Nigeria' | 'Africa' | 'Europe' | ...) */
+  region?: WorldRegion;
   /** Optional sort order */
   sortBy?: ChannelSortOrder;
   /** When true, `channels` is already scoped to the active dynamic category feed */
@@ -60,6 +65,7 @@ export function filterChannels(params: {
     favoriteIds,
     language = 'ALL',
     country = 'ALL',
+    region = 'ALL',
     sortBy = 'number',
     preScopedCategory = false,
   } = params;
@@ -84,6 +90,10 @@ export function filterChannels(params: {
       ) {
         return false;
       }
+    }
+
+    if (region && region !== 'ALL' && !matchesWorldRegion(channel, region)) {
+      return false;
     }
 
     const resolvedLang = resolveChannelLanguage(channel);

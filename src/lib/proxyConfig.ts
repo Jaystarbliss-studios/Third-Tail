@@ -13,9 +13,6 @@ const KNOWN_CORS_RESTRICTED_HOSTS = [
   'pluto.tv',
   'plutotv.net',
   'i.mjh.nz',
-  'amagi.tv',
-  'samsungtvplus.com',
-  'rakuten.tv',
 ];
 
 /**
@@ -116,15 +113,19 @@ export function isKnownCorsBlockedHost(streamUrl: string): boolean {
  * Returns true when a stream should skip Direct HLS and start immediately in Proxied HLS
  * (whenever an active CORS relay is available) to eliminate guaranteed CORS/mixed-content
  * or custom-header (Referer/User-Agent) failures.
+ *
+ * For geo-restricted HTTPS streams without custom headers and not on known CORS-blocking
+ * redirector hosts, returns false so Direct HLS runs first using the viewer's own VPN IP.
  */
 export function shouldPreferProxyFirst(
   streamUrl: string,
   pageProtocol?: string,
   hasCustomHeaders?: boolean,
+  isGeoRestricted?: boolean,
 ): boolean {
-  return (
-    Boolean(hasCustomHeaders) ||
-    isMixedContentStream(streamUrl, pageProtocol) ||
-    isKnownCorsBlockedHost(streamUrl)
-  );
+  if (Boolean(hasCustomHeaders)) return true;
+  if (isMixedContentStream(streamUrl, pageProtocol)) return true;
+  if (isKnownCorsBlockedHost(streamUrl)) return true;
+  if (isGeoRestricted) return false;
+  return false;
 }
